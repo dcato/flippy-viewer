@@ -28,6 +28,7 @@ pub struct ViewerApp {
     /// 右綴じ（→キーで前のページ）。日本の漫画向けにデフォルト true。
     rtl: bool,
     show_info: bool,
+    spread_mode: bool,
     pending_open: Option<PathBuf>,
     open_rx: Option<Receiver<OpenResult>>,
 }
@@ -44,8 +45,9 @@ struct Book {
     textures: Lru<usize, PageTex>,
     errors: HashMap<usize, String>,
     /// 先読み計画を最後に出した (ページ, 世代)
-    planned: Option<(usize, u64)>,
-    title_sent_for: Option<usize>,
+    planned: Option<(usize, u64, bool)>,
+    title_sent_for: Option<(usize, Option<usize>, bool, bool)>,
+    spread_mode: bool,
 }
 
 struct PageTex {
@@ -61,6 +63,7 @@ impl ViewerApp {
             error: None,
             rtl: true,
             show_info: true,
+            spread_mode: false,
             pending_open: initial,
             open_rx: None,
         }
@@ -116,40 +119,57 @@ impl ViewerApp {
                     errors: HashMap::new(),
                     planned: None,
                     title_sent_for: None,
+                    spread_mode: self.spread_mode,
                 });
             }
             Err(error) => self.error = Some(error),
         }
     }
 
-    fn handle_input(&mut self, ui: &egui::Ui) {
-        let (next, prev, first, last, toggle_fs, exit_fs, toggle_rtl, toggle_info, fullscreen) = ui
-            .input(|i| {
-                let right = i.key_pressed(Key::ArrowRight);
-                let left = i.key_pressed(Key::ArrowLeft);
-                let fwd = i.key_pressed(Key::Space)
-                    || i.key_pressed(Key::PageDown)
-                    || i.key_pressed(Key::ArrowDown);
-                let back = i.key_pressed(Key::PageUp)
-                    || i.key_pressed(Key::Backspace)
-                    || i.key_pressed(Key::ArrowUp);
-                let (r_next, r_prev) = if self.rtl {
-                    (left, right)
-                } else {
-                    (right, left)
-                };
-                (
-                    r_next || fwd,
-                    r_prev || back,
-                    i.key_pressed(Key::Home),
-                    i.key_pressed(Key::End),
-                    i.key_pressed(Key::F) || i.key_pressed(Key::F11),
-                    i.key_pressed(Key::Escape),
-                    i.key_pressed(Key::R),
-                    i.key_pressed(Key::I),
-                    i.viewport().fullscreen.unwrap_or(false),
-                )
-            });
+    fn handle_input(&mut self, ui: &egui::Ui, rect: Rect) {
+        let (
+            next,
+            prev,
+            shift_next,
+            shift_prev,
+            first,
+            last,
+            toggle_fs,
+            exit_fs,
+            toggle_rtl,
+            toggle_info,
+            toggle_spread,
+            fullscreen,
+        ) = ui.input(|i| {
+            let right = i.key_pressed(Key::ArrowRight);
+            let left = i.key_pressed(Key::ArrowLeft);
+            let fwd = i.key_pressed(Key::Space)
+                || i.key_pressed(Key::PageDown)
+                || i.key_pressed(Key::ArrowDown);
+            let back = i.key_pressed(Key::PageUp)
+                || i.key_pressed(Key::Backspace)
+                || i.key_pressed(Key::ArrowUp);
+            let (r_next, r_prev) = if self.rtl {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            let shift = i.modifiers.shift;
+            (
+                r_next || fwd,
+                r_prev || back,
+                r_next && shift,
+                r_prev && shift,
+                i.key_pressed(Key::Home),
+                i.key_pressed(Key::End),
+                i.key_pressed(Key::F) || i.key_pressed(Key::F11),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::R),
+                i.key_pressed(Key::I),
+                i.key_pressed(Key::D),
+                i.viewport().fullscreen.unwrap_or(false),
+            )
+        });
 
         if toggle_fs {
             ui.ctx()
@@ -164,20 +184,44 @@ impl ViewerApp {
         if toggle_info {
             self.show_info = !self.show_info;
         }
+        if toggle_spread {
+            self.spread_mode = !self.spread_mode;
+            if let Some(book) = &mut self.book {
+                book.spread_mode = self.spread_mode;
+                if book.spread_mode && book.source.len() > 1 && book.page + 1 == book.source.len() {
+                    book.page -= 1;
+                }
+                book.planned = None;
+                book.title_sent_for = None;
+            }
+        }
 
         if let Some(book) = &mut self.book {
             let n = book.source.len();
-            if next && book.page + 1 < n {
-                book.page += 1;
+            let spread_visible = book
+                .spread_pair(rect, ui.ctx().pixels_per_point())
+                .is_some();
+            let step = page_step(spread_visible, shift_next || shift_prev);
+            if next && book.page + step < n {
+                book.page += step;
             }
             if prev && book.page > 0 {
-                book.page -= 1;
+                book.page = book.page.saturating_sub(step);
             }
             if first {
                 book.page = 0;
             }
             if last {
-                book.page = n.saturating_sub(1);
+                book.page = if book.spread_mode
+                    && n > 1
+                    && book
+                        .spread_pair(rect, ui.ctx().pixels_per_point())
+                        .is_some()
+                {
+                    n - 2
+                } else {
+                    n.saturating_sub(1)
+                };
             }
         }
     }
@@ -194,34 +238,44 @@ impl eframe::App for ViewerApp {
         }
         self.poll_open();
 
-        self.handle_input(ui);
-
-        let rtl = self.rtl;
-        let show_info = self.show_info;
-        let error = self.error.clone();
-        let book = self.book.as_mut();
-
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                match book {
+                self.handle_input(ui, rect);
+
+                let rtl = self.rtl;
+                let show_info = self.show_info;
+                let error = self.error.clone();
+                match self.book.as_mut() {
                     None => draw_empty(ui, rect, error.as_deref()),
                     Some(book) => {
-                        let clicked = book.update(ui, rect);
+                        let clicked = book.update(ui, rect, rtl);
                         if let Some(pos) = clicked {
                             // 画面の左右半分クリックでページ送り（右綴じなら左クリックで次へ）
                             let left_half = pos.x < rect.center().x;
                             let forward = left_half == rtl;
                             let n = book.source.len();
-                            if forward && book.page + 1 < n {
-                                book.page += 1;
+                            let step = page_step(
+                                book.spread_pair(rect, ui.ctx().pixels_per_point())
+                                    .is_some(),
+                                false,
+                            );
+                            if forward && book.page + step < n {
+                                book.page += step;
                             } else if !forward && book.page > 0 {
-                                book.page -= 1;
+                                book.page = book.page.saturating_sub(step);
                             }
                         }
                         if show_info {
-                            draw_info(ui, rect, book, rtl);
+                            draw_info(
+                                ui,
+                                rect,
+                                book,
+                                rtl,
+                                book.spread_pair(rect, ui.ctx().pixels_per_point())
+                                    .is_some(),
+                            );
                         }
                     }
                 }
@@ -231,7 +285,7 @@ impl eframe::App for ViewerApp {
 
 impl Book {
     /// 結果の取り込み → サイズ追従 → 先読み計画 → 描画。クリック位置を返す。
-    fn update(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Pos2> {
+    fn update(&mut self, ui: &mut egui::Ui, rect: Rect, rtl: bool) -> Option<Pos2> {
         let now = ui.input(|i| i.time);
         let ppp = ui.ctx().pixels_per_point();
 
@@ -288,8 +342,8 @@ impl Book {
         }
 
         // ---- 3. 先読み計画（ページか世代が変わったときだけ出し直す）
-        if self.planned != Some((self.page, self.generation)) {
-            self.planned = Some((self.page, self.generation));
+        if self.planned != Some((self.page, self.generation, self.spread_mode)) {
+            self.planned = Some((self.page, self.generation, self.spread_mode));
             let n = self.source.len() as isize;
             let jobs: Vec<Job> = PREFETCH
                 .iter()
@@ -313,20 +367,63 @@ impl Book {
         }
 
         // ---- 4. ウィンドウタイトル
-        if self.title_sent_for != Some(self.page) {
-            self.title_sent_for = Some(self.page);
+        let spread_pair = self.spread_pair(rect, ppp);
+        let title_key = (
+            self.page,
+            spread_pair.map(|(_, second)| second),
+            self.spread_mode,
+            rtl,
+        );
+        if self.title_sent_for != Some(title_key) {
+            self.title_sent_for = Some(title_key);
+            let page_range = spread_pair
+                .map(|(_, second)| format!("{}-{}", self.page + 1, second + 1))
+                .unwrap_or_else(|| (self.page + 1).to_string());
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                    "{} — {}/{}",
+                    "{} — {}/{}{}",
                     self.source.title(),
-                    self.page + 1,
-                    self.source.len()
+                    page_range,
+                    self.source.len(),
+                    if self.spread_mode { " [Spread]" } else { "" }
                 )));
         }
 
         // ---- 5. 描画（古いサイズのテクスチャでも、新しいものが来るまではそれを拡縮して出す）
         let response = ui.allocate_rect(rect, Sense::click());
-        if let Some(pt) = self.textures.get(&self.page) {
+        if let Some((first_page, second_page)) = spread_pair {
+            let (left_page, right_page) = if rtl {
+                (second_page, first_page)
+            } else {
+                (first_page, second_page)
+            };
+            self.textures.get(&left_page);
+            self.textures.get(&right_page);
+            if let (Some(left_tex), Some(right_tex)) = (
+                self.textures.peek(&left_page),
+                self.textures.peek(&right_page),
+            ) {
+                let left_size = fit_rect(rect, left_tex.tex.size_vec2() / ppp).size();
+                let right_size = fit_rect(rect, right_tex.tex.size_vec2() / ppp).size();
+                let left_center =
+                    rect.center().x - (left_size.x + right_size.x) / 2.0 + left_size.x / 2.0;
+                let right_center = left_center + left_size.x / 2.0 + right_size.x / 2.0;
+                paint_page(
+                    ui,
+                    rect,
+                    left_tex,
+                    Pos2::new(left_center, rect.center().y),
+                    left_size,
+                );
+                paint_page(
+                    ui,
+                    rect,
+                    right_tex,
+                    Pos2::new(right_center, rect.center().y),
+                    right_size,
+                );
+            }
+        } else if let Some(pt) = self.textures.get(&self.page) {
             let tex_size = pt.tex.size_vec2() / ppp; // 物理px → 論理pt
             let dest = fit_rect(rect, tex_size);
             ui.painter().image(
@@ -355,6 +452,17 @@ impl Book {
             .then(|| response.interact_pointer_pos())
             .flatten()
     }
+
+    fn spread_pair(&self, rect: Rect, ppp: f32) -> Option<(usize, usize)> {
+        if !self.spread_mode || self.page + 1 >= self.source.len() {
+            return None;
+        }
+        let first = self.textures.peek(&self.page)?;
+        let second = self.textures.peek(&(self.page + 1))?;
+        let first_size = first.tex.size_vec2() / ppp;
+        let second_size = second.tex.size_vec2() / ppp;
+        spread_fits(rect, first_size, second_size).then_some((self.page, self.page + 1))
+    }
 }
 
 /// `size` のアスペクト比を保って `area` に収め、中央寄せした矩形。
@@ -364,6 +472,24 @@ fn fit_rect(area: Rect, size: Vec2) -> Rect {
     }
     let scale = (area.width() / size.x).min(area.height() / size.y);
     Rect::from_center_size(area.center(), size * scale)
+}
+
+fn spread_fits(area: Rect, first: Vec2, second: Vec2) -> bool {
+    fit_rect(area, first).width() + fit_rect(area, second).width() <= area.width() + 0.5
+}
+
+fn page_step(spread_visible: bool, shifted: bool) -> usize {
+    if spread_visible && !shifted { 2 } else { 1 }
+}
+
+fn paint_page(ui: &egui::Ui, area: Rect, page: &PageTex, center: Pos2, size: Vec2) {
+    let dest = Rect::from_center_size(center, size).intersect(area);
+    ui.painter().image(
+        page.tex.id(),
+        dest,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 fn draw_empty(ui: &mut egui::Ui, rect: Rect, error: Option<&str>) {
@@ -381,13 +507,33 @@ fn draw_empty(ui: &mut egui::Ui, rect: Rect, error: Option<&str>) {
     );
 }
 
-fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool) {
+fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool) {
+    let name = if spread {
+        let (left_page, right_page) = if rtl {
+            (book.page + 1, book.page)
+        } else {
+            (book.page, book.page + 1)
+        };
+        format!(
+            "{} | {}",
+            book.source.page_name(left_page),
+            book.source.page_name(right_page)
+        )
+    } else {
+        book.source.page_name(book.page).to_owned()
+    };
+    let page_range = if spread {
+        format!("{}-{}", book.page + 1, book.page + 2)
+    } else {
+        (book.page + 1).to_string()
+    };
     let text = format!(
-        "{}  {}/{}  [{}]",
-        book.source.page_name(book.page),
-        book.page + 1,
+        "{}  {}/{}  [{}] [{}]",
+        name,
+        page_range,
         book.source.len(),
-        if rtl { "RTL" } else { "LTR" }
+        if rtl { "RTL" } else { "LTR" },
+        if spread { "SPREAD" } else { "SINGLE" }
     );
     let font = egui::FontId::proportional(13.0);
     let galley = ui
@@ -398,4 +544,32 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool) {
     ui.painter()
         .rect_filled(bg, 4.0, Color32::from_black_alpha(160));
     ui.painter().galley(pos, galley, Color32::from_gray(220));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pos2, Rect, Vec2, page_step, spread_fits};
+
+    #[test]
+    fn spread_requires_two_single_page_sizes_to_fit_without_shrinking() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0));
+
+        assert!(spread_fits(
+            area,
+            Vec2::new(600.0, 900.0),
+            Vec2::new(600.0, 900.0)
+        ));
+        assert!(!spread_fits(
+            area,
+            Vec2::new(601.0, 900.0),
+            Vec2::new(601.0, 900.0)
+        ));
+    }
+
+    #[test]
+    fn spread_navigation_moves_two_pages_unless_shifted() {
+        assert_eq!(page_step(true, false), 2);
+        assert_eq!(page_step(true, true), 1);
+        assert_eq!(page_step(false, false), 1);
+    }
 }
