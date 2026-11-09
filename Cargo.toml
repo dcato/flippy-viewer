@@ -1,0 +1,48 @@
+[package]
+name = "comic-viewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"   # egui 0.37 の MSRV
+description = "Fast, minimal comic / image viewer for macOS and Windows (egui)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.bundle]
+name = "Comic Viewer"
+identifier = "com.cato.comic-viewer"
+short_description = "Minimal comic and image viewer"
+resources = ["THIRD_PARTY_NOTICES.md"]
+
+[dependencies]
+eframe = "0.37"
+egui = "0.37"
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+    "bmp",
+    "tiff",
+] }
+fast_image_resize = "6"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+unrar = "0.5.8"
+tempfile = "3"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+
+# デバッグビルドでも依存クレート（画像デコード・リサイズ）は最適化する。
+# これが無いと debug 実行時にデコードが数十倍遅く、性能の判断を誤る。
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,5 @@
+/target
+**/*.rs.bk
+.DS_Store
+# テスト用の手元の漫画データなどを置く場合
+/samples/

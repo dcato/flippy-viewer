@@ -1,0 +1,41 @@
+# Comic Viewer
+
+大きな画像のページ切り替え速度と安定性を最優先にした、macOS / Windows 向けの最小構成コミックビューア（Rust + egui）。
+
+## セットアップ（macOS）
+
+```sh
+# Rust 未導入なら
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+cargo run -- ~/Comics/some-book.cbr   # フォルダ・画像・zip/cbz/rar/cbr を指定
+```
+
+## macOS アプリの作成
+
+```sh
+cargo install cargo-bundle
+cargo bundle --release --format osx
+open "target/release/bundle/osx/Comic Viewer.app"
+```
+
+生成物は未署名です。Gatekeeper の警告が出る場合、ローカルで試すときは Finder でアプリを Control クリックして「開く」を選んでください。配布する場合は Developer ID 署名と notarization が別途必要です。第三者ライセンス通知はアプリ内の `Contents/Resources/THIRD_PARTY_NOTICES.md` に含まれます。
+
+VS Code では推奨拡張（rust-analyzer, CodeLLDB など）を入れ、F5 でデバッグ起動できます。
+
+## 操作
+
+| キー | 動作 |
+|---|---|
+| ← / → | ページ送り（右綴じ時は ← が次ページ） |
+| Space / PageDown / ↓ | 次のページ |
+| PageUp / Backspace / ↑ | 前のページ |
+| Home / End | 最初 / 最後 |
+| 画面の左右クリック | ページ送り |
+| F / F11 | フルスクリーン切替（Esc で解除） |
+| R | 右綴じ / 左綴じ 切替 |
+| I | 情報表示 切替 |
+
+ファイルやフォルダはウィンドウへのドラッグ&ドロップでも開けます。
+
+開発方針は [CLAUDE.md](./CLAUDE.md) を参照。

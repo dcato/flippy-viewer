@@ -1,0 +1,132 @@
+# CLAUDE.md
+
+このリポジトリで作業する Claude（および人間）向けの開発ガイド。
+
+## プロジェクトの目的
+
+macOS / Windows 向けの **最小機能のコミック（画像）ビューア**。
+
+最優先事項（この順で判断する）:
+
+1. **大きな画像でのページ切り替えの速さ**（めくった瞬間に表示されること）
+2. **アプリの安定性**（壊れた画像・巨大画像・異常な zip でも落ちない、固まらない）
+3. 実装のシンプルさ
+
+**非目標**（明示的に頼まれない限り手を出さない）: 本棚/ライブラリ管理、サムネイル一覧、メタデータ編集、
+クラウド連携、テーマの作り込み、Linux 対応の作り込み、Web(wasm) 対応。
+
+## 技術選定と理由
+
+- **egui / eframe (0.37)** を採用。Tauri・GPUI・iced と比較検討した結果:
+  - Tauri: 画像のデコードとキャッシュを WebView に任せることになり、デコード済み画像が勝手に破棄されて
+    再デコードが起きるなど、切り替え性能を制御・保証しにくい。IPC 経由のコピーも発生する。
+  - GPUI: API がまだ不安定で、Windows 対応も新しい。大きな画像の扱いは自前で作り込むことになる。
+  - iced: 画像のキャッシュは描画エンジン内部の管理で、「今のうちに GPU に上げておく」制御が直接的でない。
+    バージョン間の API 変更も大きい。
+  - egui: `TextureHandle` を自分で持てる＝**どのページを GPU に置いておくかを完全に制御できる**。依存も少ない。
+- 画像デコード: `image` 0.25（JPEG は内部で zune-jpeg を使う）。AVIF は dav1d（ネイティブライブラリ）が必要なので保留。
+- リサイズ: `fast_image_resize` 6（SIMD、Lanczos3）。巨大なテクスチャを GPU に縮小させるとエイリアシングが出るため、CPU で縮小する。
+- アーカイブ: `zip` 8（deflate のみ有効）。
+
+## アーキテクチャ
+
+```
+[UIスレッド: app.rs]
+  入力処理 / Done の取り込み → TextureHandle 化 → LRU に格納 → 描画
+  ページ or 世代が変わったら loader.replace_queue(先読み計画)
+        ↑ mpsc で Done (縮小済み RGBA)          ↓ Job {page, target, generation}
+[ワーカー x2〜4: loader.rs]
+  source.read() → decode::decode_fit() → 送信 → ctx.request_repaint()
+        ↑
+[source.rs]  DirSource / ZipSource（自然順ソート済みのページ列）
+```
+
+| ファイル | 役割 |
+|---|---|
+| `src/main.rs` | eframe の起動、ウィンドウ設定 |
+| `src/app.rs` | UI スレッド側の全ロジック（入力、テクスチャ管理、先読み計画、描画） |
+| `src/loader.rs` | デコードワーカー群、優先度付きキュー（丸ごと差し替え方式） |
+| `src/decode.rs` | デコード + 表示サイズへの縮小 |
+| `src/source.rs` | フォルダ / zip・cbz からページ一覧とバイト列を供給 |
+| `src/cache.rs` | 小容量 LRU（依存なし） |
+| `src/natsort.rs` | ファイル名の自然順比較（依存なし） |
+
+### 性能に関する設計ルール（必ず守る）
+
+- **UI スレッドでファイル I/O・デコード・リサイズをしない。** UI スレッドで行うのは
+  `load_texture`（GPU への転送の登録）と描画だけ。
+- **画面の物理ピクセルサイズ（`論理サイズ × pixels_per_point`）まで縮小してから GPU に送る。**
+  4000×6000 の画像は RGBA で約 96MB あるが、縮小すれば十数 MB になる。
+- **先読みは `PREFETCH = [0, 1, 2, -1, 3]` の優先順**（現在のページ → 次 → 次の次 → 前 → …）。
+  ページ移動のたびにキューを丸ごと差し替え、古い要求は捨てる。
+- **ウィンドウサイズが変わったら 150ms のデバウンス後に `generation` を進めて作り直す。**
+  新しいサイズのテクスチャが届くまでは、古いテクスチャを拡縮して表示し続ける（画面を空白にしない）。
+- テクスチャの保持数は `TEXTURE_CACHE = 8`。メモリが厳しい場合はこれを減らす。
+- `[profile.dev.package."*"] opt-level = 3` は消さない（debug ビルドでもデコードの速度を実用レベルに保つため）。
+- 性能の評価は必ず `--release` で行う。デコード時間は `RUST_LOG=comic_viewer=debug` で確認できる。
+
+### 安定性に関する設計ルール
+
+- UI 側のコードで `unwrap()` / `expect()` を使わない（clippy の `unwrap_used` で警告が出る）。
+- ワーカー内の処理は `catch_unwind` で囲み、panic してもエラーとして返す（既に実装済み）。
+- 読み込みに失敗したページは `errors` に記録し、画面にエラーメッセージを表示する。
+  そのページは自動で再試行しない。
+- `Loader` を drop するときはワーカーを join しない（UI を止めないため）。
+- 新しい形式やデコーダを追加するときは、壊れたファイル・0 バイトのファイル・超巨大画像
+  （例: 20000×20000）でも落ちないことを確認する。
+
+## egui 0.37 の API に関する注意（学習データより新しい）
+
+- エントリポイントは `eframe::App::ui(&mut self, ui: &mut egui::Ui, frame)`。
+  `App::update(ctx, frame)` は 0.34 で非推奨になった。
+- `Ui` は `Context` に Deref できる（`ui.input(..)` などが使える）。
+- パネルは `CentralPanel::default().show_inside(ui, ..)` を使う。`show(ctx, ..)` と
+  `SidePanel` / `TopBottomPanel` は非推奨で、統合された `Panel` に置き換わった。
+- `Id::new` は非推奨。`Id::unique` や `IdSalt` 系を使う。
+- `default_fonts` は 0.37 で default feature から外れた。ネイティブの eframe はシステムフォントの
+  プロバイダ（`egui_system_font_provider`）を使うので、日本語のファイル名も表示できるはず。
+  文字化け（豆腐）が出る場合は、`FontDefinitions` で Hiragino（macOS）/ Yu Gothic（Windows）を登録する。
+
+## 雛形の状態（最初にやること）
+
+この雛形は依存クレートをダウンロードできない環境で作成した。そのため、**`cargo build` による全体のビルド確認はまだしていない。**
+確認済みなのは、依存のない `natsort.rs` と `cache.rs` の単体テストだけ。
+
+最初のタスク:
+
+1. `cargo build` を実行し、API の差分によるコンパイルエラーを修正する。
+   特に以下の部分が怪しい:
+   - `fast_image_resize` 6 の `Image::from_vec_u8` / `Resizer::resize` / `ResizeOptions`
+   - `zip` 8 の `ZipArchive::by_index` と `ZipFile::size` / `name`
+   - eframe 0.37 の `App::ui` のシグネチャ、`egui::Frame::NONE`、`ViewportCommand`
+2. `cargo clippy --all-targets -- -D warnings` と `cargo test` が通る状態にする。
+3. `cargo run --release -- <大きな画像のフォルダ>` で実際の切り替え速度を確認する。
+
+## コマンド
+
+```sh
+cargo run -- <path>                    # デバッグ実行
+cargo run --release -- <path>          # 性能確認はこちらで
+RUST_LOG=comic_viewer=debug cargo run --release -- <path>   # デコード時間をログに出す
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo fmt
+```
+
+## ロードマップ（優先順。上から順に、頼まれたものだけ実装する）
+
+1. ビルドを通し、実際の画像で性能を測る（上の「最初にやること」）
+2. 見開き表示（`Decoded::source_size` を使って横長ページを単独で表示、表紙を単独で表示するオプション）
+3. ズーム・パン（ズーム中は今のテクスチャを拡大表示し、操作が止まったらその倍率で縮小し直したものに差し替える）
+4. zip 内の Shift_JIS ファイル名への対応（`name_raw()` + `encoding_rs` で判定）
+5. ファイルを開くダイアログ（`rfd`）、最近開いたファイル、ページ位置の記憶（`eframe` の persistence 機能）
+6. Windows でのビルド確認と配布（MSVC ツールチェイン）、macOS の .app 化（`cargo-bundle` など）
+7. AVIF / JPEG XL への対応（必要になったら）
+
+## コーディング規約
+
+- Rust 2024 edition、`cargo fmt` に従う。
+- `unsafe` は禁止（`Cargo.toml` の `[lints]` で forbid 済み）。
+- コメントとユーザー向けのエラーメッセージは日本語でよい。UI 上の固定文言は、フォントの問題が
+  解決するまでは英語にしておく。
+- 新しい依存を追加するときは、上の「優先事項」に照らして本当に必要か判断する。

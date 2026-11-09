@@ -1,0 +1,30 @@
+{
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.cargo.features": "all",
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true
+  },
+  "[toml]": {
+    "editor.defaultFormatter": "tamasfe.even-better-toml"
+  },
+  "files.exclude": {
+    "**/target": true
+  },
+  "search.exclude": {
+    "**/target": true,
+    "**/Cargo.lock": true
+  },
+  "chat.tools.terminal.autoApprove": {
+    "cargo build": true,
+    "command": true,
+    "printf": true,
+    "cargo fmt": true,
+    "cargo run": true,
+    "cargo test": true,
+    "cargo clippy": true,
+    "bsdtar": true,
+    "cargo bundle": true,
+    "cargo install": true
+  }
+}
