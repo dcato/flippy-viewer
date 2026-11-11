@@ -1,6 +1,6 @@
 //! UI スレッド側。ここではデコードも I/O もしない（ワーカーの結果をテクスチャ化して描くだけ）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -10,6 +10,7 @@ use egui::{Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2}
 
 use crate::cache::Lru;
 use crate::loader::{Job, Loader};
+use crate::macos_open_files::DockOpenFiles;
 use crate::source::{self, PageSource};
 
 /// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。メモリと相談して調整。
@@ -30,6 +31,8 @@ pub struct ViewerApp {
     show_info: bool,
     spread_mode: bool,
     pending_open: Option<PathBuf>,
+    queued_opens: VecDeque<PathBuf>,
+    dock_open_files: DockOpenFiles,
     open_rx: Option<Receiver<OpenResult>>,
 }
 
@@ -56,7 +59,11 @@ struct PageTex {
 }
 
 impl ViewerApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial: Option<PathBuf>,
+        dock_open_files: DockOpenFiles,
+    ) -> Self {
         Self {
             ctx: cc.egui_ctx.clone(),
             book: None,
@@ -65,6 +72,8 @@ impl ViewerApp {
             show_info: true,
             spread_mode: false,
             pending_open: initial,
+            queued_opens: VecDeque::new(),
+            dock_open_files,
             open_rx: None,
         }
     }
@@ -231,10 +240,18 @@ impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // ---- ファイルを開く（起動引数 / ドラッグ&ドロップ）
         if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.pending_open = Some(p);
+            self.queued_opens.push_back(p);
         }
-        if let Some(p) = self.pending_open.take() {
-            self.open(p);
+        while let Some(path) = self.dock_open_files.try_recv() {
+            self.queued_opens.push_back(path);
+        }
+        if self.open_rx.is_none()
+            && let Some(path) = self
+                .pending_open
+                .take()
+                .or_else(|| self.queued_opens.pop_front())
+        {
+            self.open(path);
         }
         self.poll_open();
 

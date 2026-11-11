@@ -7,6 +7,7 @@ mod app;
 mod cache;
 mod decode;
 mod loader;
+mod macos_open_files;
 mod natsort;
 mod source;
 
@@ -30,6 +31,12 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "comic-viewer",
         options,
-        Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, initial)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::ViewerApp::new(
+                cc,
+                initial,
+                macos_open_files::DockOpenFiles::new(),
+            )))
+        }),
     )
 }

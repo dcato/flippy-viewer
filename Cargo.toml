@@ -11,7 +11,9 @@ publish = false
 name = "Comic Viewer"
 identifier = "com.cato.comic-viewer"
 short_description = "Minimal comic and image viewer"
+icon = ["assets/comic-viewer.icns"]
 resources = ["THIRD_PARTY_NOTICES.md"]
+osx_info_plist_exts = ["assets/document-types.plist"]
 
 [dependencies]
 eframe = "0.37"
@@ -31,6 +33,9 @@ tempfile = "3"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
+
+[build-dependencies]
+cc = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

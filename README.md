@@ -14,8 +14,9 @@ cargo run -- ~/Comics/some-book.cbr   # フォルダ・画像・zip/cbz/rar/cbr 
 ## macOS アプリの作成
 
 ```sh
-cargo install cargo-bundle
-cargo bundle --release --format osx
+cargo install cargo-bundle --version 0.11.0 --locked
+swift assets/generate-icon.swift
+PATH="$HOME/.cargo/bin:$PATH" cargo bundle --release --format osx
 open "target/release/bundle/osx/Comic Viewer.app"
 ```
 
@@ -38,6 +39,6 @@ VS Code では推奨拡張（rust-analyzer, CodeLLDB など）を入れ、F5 で
 | Shift + ← / → | 見開き表示を1ページずらす |
 | I | 情報表示 切替 |
 
-ファイルやフォルダはウィンドウへのドラッグ&ドロップでも開けます。
+ファイルやフォルダはウィンドウへのドラッグ&ドロップでも開けます。macOS の `.app` は、対応する画像・ZIP/CBZ・RAR/CBR ファイルを Dock アイコンにドロップして開けます。
 
 開発方針は [CLAUDE.md](./CLAUDE.md) を参照。
