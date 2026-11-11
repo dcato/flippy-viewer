@@ -91,6 +91,12 @@ func iconA(_ c: CGContext) {
         (CGPoint(x: 260, y: 820), 420, hex(0x9BF5E4, 0.55)),
         (CGPoint(x: 820, y: 220), 380, hex(0x6A5CFF, 0.45)),
     ])
+    // ページ 2 枚はアイコンの中心付近を基準に拡大する（小さすぎると本体の余白ばかり目立つ）
+    let pageScale: CGFloat = 1.35
+    c.saveGState()
+    c.translateBy(x: 512, y: 500)
+    c.scaleBy(x: pageScale, y: pageScale)
+    c.translateBy(x: -512, y: -500)
     // 左右のページ（中央で少し重なり、外側へ開く）
     let w: CGFloat = 270, h: CGFloat = 400
     for (dx, angle, tint) in [(-1.0, 0.09, hex(0xFFFFFF)), (1.0, -0.09, hex(0xCFF7FF))] as [(CGFloat, CGFloat, CGColor)] {
@@ -118,6 +124,7 @@ func iconA(_ c: CGContext) {
         c.fillPath()
         c.restoreGState()
     }
+    c.restoreGState()
 }
 
 guard let context = CGContext(
