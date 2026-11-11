@@ -55,6 +55,18 @@ pub fn open(path: &Path) -> Result<(Arc<dyn PageSource>, usize)> {
     bail!("未対応の形式です: {}", path.display())
 }
 
+/// 開くパスを「本」（フォルダ / アーカイブ）と、その中のページ名に分ける。
+/// 画像ファイルは `open` と同じく親フォルダの本の 1 ページとして扱う。
+/// UI スレッドから呼ぶので、ファイルシステムには触らず拡張子だけで判定する。
+pub fn book_location(path: &Path) -> (PathBuf, Option<String>) {
+    if IMAGE_EXTS.contains(&ext_lower(path).as_str())
+        && let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+    {
+        return (dir.to_path_buf(), Some(name.to_string_lossy().into_owned()));
+    }
+    (path.to_path_buf(), None)
+}
+
 fn ext_lower(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
@@ -497,9 +509,26 @@ fn rar_image_too_large(size: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_RAR_CACHE_BYTES, MAX_RAR_IMAGE_BYTES, RAR_CACHE_PAGES, RarCache, rar_image_too_large,
-        touch_rar_cache,
+        MAX_RAR_CACHE_BYTES, MAX_RAR_IMAGE_BYTES, RAR_CACHE_PAGES, RarCache, book_location,
+        rar_image_too_large, touch_rar_cache,
     };
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn book_location_maps_images_to_their_folder() {
+        assert_eq!(
+            book_location(Path::new("/books/a/002.JPG")),
+            (PathBuf::from("/books/a"), Some("002.JPG".to_owned()))
+        );
+        assert_eq!(
+            book_location(Path::new("/books/a")),
+            (PathBuf::from("/books/a"), None)
+        );
+        assert_eq!(
+            book_location(Path::new("/books/b.cbz")),
+            (PathBuf::from("/books/b.cbz"), None)
+        );
+    }
 
     #[test]
     fn rar_cache_evicts_oldest_page() -> std::io::Result<()> {

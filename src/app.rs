@@ -4,9 +4,9 @@
 //! 追加のウィンドウは egui の deferred viewport として、それぞれ独立に再描画される。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 
@@ -71,6 +71,18 @@ pub struct ViewerApp {
     windows: Vec<ChildWindow>,
     next_window: u64,
     dock_open_files: DockOpenFiles,
+    /// 各ウィンドウへのドロップ。振り分け（既存ウィンドウを前面に出すか）はルートの logic で行う。
+    drop_tx: Sender<(ViewportId, PathBuf)>,
+    drop_rx: Receiver<(ViewportId, PathBuf)>,
+}
+
+/// ファイルを開く要求の出どころ。
+#[derive(Clone, Copy)]
+enum OpenOrigin {
+    /// Finder / Dock（起動引数も含む）
+    Dock,
+    /// このウィンドウへのドラッグ&ドロップ
+    Drop(ViewportId),
 }
 
 /// 追加のウィンドウ。描画は deferred viewport のコールバック（メインスレッド）で行う。
@@ -90,6 +102,12 @@ struct Viewer {
     error: Option<String>,
     settings: Settings,
     open_rx: Option<Receiver<OpenResult>>,
+    /// 表示中（または読み込み中）の本のパス（[`source::book_location`] の本の部分）。
+    /// 同じ本が再度開かれたときに、このウィンドウを探すため。
+    book_path: Option<PathBuf>,
+    /// 読み込み中に「このページを表示して」と頼まれたときのページ名。読み込み完了時に適用する。
+    goto_page: Option<String>,
+    drop_tx: Sender<(ViewportId, PathBuf)>,
 }
 
 /// キー操作で切り替える表示設定。新しいウィンドウはルートの設定を引き継ぐ。
@@ -140,7 +158,13 @@ impl ViewerApp {
         dock_open_files: DockOpenFiles,
     ) -> Self {
         dock_open_files.set_context(&cc.egui_ctx);
-        let mut root = Viewer::new(cc.egui_ctx.clone(), ViewportId::ROOT, Settings::default());
+        let (drop_tx, drop_rx) = mpsc::channel();
+        let mut root = Viewer::new(
+            cc.egui_ctx.clone(),
+            ViewportId::ROOT,
+            Settings::default(),
+            drop_tx.clone(),
+        );
         if let Some(path) = initial {
             root.open(path);
         }
@@ -151,22 +175,75 @@ impl ViewerApp {
             windows: Vec::new(),
             next_window: 0,
             dock_open_files,
+            drop_tx,
+            drop_rx,
         }
     }
 
-    /// Finder / Dock から開かれたファイルの振り分け:
-    /// ルートがまだ何も開いていなければルートで、そうでなければ新しいウィンドウで開く。
-    fn open_from_dock(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if self.root.is_empty() {
-            self.root.open(path);
-            if self.root_hidden {
-                self.root_hidden = false;
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+    /// ファイルを開く要求の振り分け:
+    /// - その本を既にどこかのウィンドウで開いていれば（読み込み中を含む）、そのウィンドウを前面に
+    ///   出す。本の中の画像ファイルが指定されていれば、そのページへ移動する。
+    /// - Finder / Dock からなら、ルートがまだ何も開いていなければルートで、そうでなければ新しい
+    ///   ウィンドウで開く。
+    /// - ドロップなら、ドロップされたウィンドウで開き直す。
+    fn route_open(&mut self, ctx: &egui::Context, path: PathBuf, origin: OpenOrigin) {
+        let (book_path, page) = source::book_location(&normalize_path(&path));
+        if let Some(id) = self.window_showing(&book_path) {
+            log::info!("{} is already open; focusing its window", path.display());
+            if let Some(name) = page {
+                self.with_viewer(id, |viewer| viewer.show_page_named(name));
             }
-        } else {
-            self.spawn_window(ctx, path);
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+            request_root_pass(ctx);
+            return;
         }
+
+        match origin {
+            OpenOrigin::Dock if self.root.is_empty() => {
+                self.root.open(path);
+                if self.root_hidden {
+                    self.root_hidden = false;
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+                }
+            }
+            OpenOrigin::Dock => self.spawn_window(ctx, path),
+            // ドロップ先のウィンドウが既に閉じられていれば何もしない。
+            OpenOrigin::Drop(id) => self.with_viewer(id, |viewer| viewer.open(path)),
+        }
+    }
+
+    /// `book_path` の本を表示しているウィンドウ。閉じられた追加ウィンドウは除く。
+    fn window_showing(&self, book_path: &Path) -> Option<ViewportId> {
+        if self.root.book_path.as_deref() == Some(book_path) {
+            return Some(ViewportId::ROOT);
+        }
+        self.live_windows()
+            .find(|w| {
+                w.viewer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .book_path
+                    .as_deref()
+                    == Some(book_path)
+            })
+            .map(|w| w.id)
+    }
+
+    /// `id` のウィンドウの Viewer に対して `f` を実行する（閉じられていれば何もしない）。
+    fn with_viewer(&mut self, id: ViewportId, f: impl FnOnce(&mut Viewer)) {
+        if id == ViewportId::ROOT {
+            f(&mut self.root);
+        } else if let Some(window) = self.live_windows().find(|w| w.id == id) {
+            f(&mut window.viewer.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    }
+
+    fn live_windows(&self) -> impl Iterator<Item = &ChildWindow> {
+        self.windows
+            .iter()
+            .filter(|w| !w.closed.load(Ordering::Relaxed))
     }
 
     fn spawn_window(&mut self, ctx: &egui::Context, path: PathBuf) {
@@ -174,7 +251,12 @@ impl ViewerApp {
         self.next_window += 1;
 
         log::info!("opening {} in a new window", path.display());
-        let mut viewer = Viewer::new(self.ctx.clone(), id, self.root.settings);
+        let mut viewer = Viewer::new(
+            self.ctx.clone(),
+            id,
+            self.root.settings,
+            self.drop_tx.clone(),
+        );
         viewer.open(path);
 
         // ルートの位置を基準に、開いているウィンドウ数に応じて右下へずらす。
@@ -200,6 +282,17 @@ impl ViewerApp {
     }
 }
 
+/// ページ名（ファイル名）からページ番号を探す。
+fn find_page(source: &dyn PageSource, name: &str) -> Option<usize> {
+    (0..source.len()).find(|&i| source.page_name(i) == name)
+}
+
+/// 同じファイルかどうかの比較用に絶対パスにする。UI スレッドで呼ぶので、
+/// ファイルシステムに触る `canonicalize` は使わない（シンボリックリンクは区別したまま）。
+fn normalize_path(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// ルートの ui パスを必ず走らせる（ウィンドウの追加・削除は ui パスでしか反映されない）。
 fn request_root_pass(ctx: &egui::Context) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
@@ -207,7 +300,12 @@ fn request_root_pass(ctx: &egui::Context) {
 }
 
 impl Viewer {
-    fn new(ctx: egui::Context, viewport_id: ViewportId, settings: Settings) -> Self {
+    fn new(
+        ctx: egui::Context,
+        viewport_id: ViewportId,
+        settings: Settings,
+        drop_tx: Sender<(ViewportId, PathBuf)>,
+    ) -> Self {
         Self {
             ctx,
             viewport_id,
@@ -215,6 +313,9 @@ impl Viewer {
             error: None,
             settings,
             open_rx: None,
+            book_path: None,
+            goto_page: None,
+            drop_tx,
         }
     }
 
@@ -228,6 +329,8 @@ impl Viewer {
         self.book = None;
         self.error = None;
         self.open_rx = None;
+        self.book_path = None;
+        self.goto_page = None;
         self.ctx.send_viewport_cmd_to(
             self.viewport_id,
             ViewportCommand::Title(APP_TITLE.to_owned()),
@@ -237,6 +340,8 @@ impl Viewer {
     /// 読み込み中のものがあれば捨てて、`path` を開き直す。
     fn open(&mut self, path: PathBuf) {
         let thread_path = path.clone();
+        self.book_path = Some(source::book_location(&normalize_path(&path)).0);
+        self.goto_page = None;
         let ctx = self.ctx.clone();
         let viewport_id = self.viewport_id;
         let (tx, rx) = mpsc::channel();
@@ -253,7 +358,22 @@ impl Viewer {
             })
         {
             self.open_rx = None;
+            self.book_path = None;
             self.error = Some(format!("開けません: {error}"));
+        }
+    }
+
+    /// 表示中の本のページ `name` へ移動する。読み込み中なら、読み込み完了時に移動する。
+    fn show_page_named(&mut self, name: String) {
+        match &mut self.book {
+            Some(book) if self.open_rx.is_none() => {
+                if let Some(page) = find_page(book.source.as_ref(), &name) {
+                    log::debug!("jump to page {} ({name})", page + 1);
+                    book.page = page;
+                    self.ctx.request_repaint_of(self.viewport_id);
+                }
+            }
+            _ => self.goto_page = Some(name),
         }
     }
 
@@ -272,10 +392,16 @@ impl Viewer {
     fn finish_open(&mut self, result: OpenResult) {
         match result {
             Ok((src, _)) if src.len() == 0 => {
+                self.book_path = None;
                 self.error = Some("画像が見つかりません".to_owned());
             }
             Ok((src, start)) => {
                 log::info!("opened {} ({} pages)", src.title(), src.len());
+                let start = self
+                    .goto_page
+                    .take()
+                    .and_then(|name| find_page(src.as_ref(), &name))
+                    .unwrap_or(start);
                 self.error = None;
                 // 旧 Book（とその Loader）はここで drop され、ワーカーは停止する。
                 self.book = Some(Book {
@@ -292,7 +418,10 @@ impl Viewer {
                     spread_mode: self.settings.spread_mode,
                 });
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.book_path = None;
+                self.error = Some(error);
+            }
         }
     }
 
@@ -398,9 +527,12 @@ impl Viewer {
 
     /// 1 ウィンドウ分の描画。ルートは `App::ui` から、追加ウィンドウは deferred viewport から呼ばれる。
     fn ui(&mut self, ui: &mut egui::Ui) {
-        // ---- このウィンドウへのドラッグ&ドロップは、このウィンドウで開き直す
-        if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.open(p);
+        // ---- ドラッグ&ドロップ: 振り分け（既に開いているウィンドウを前面に出すか、
+        //      このウィンドウで開き直すか）はルートの logic で行う。
+        if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
+            && self.drop_tx.send((self.viewport_id, p)).is_ok()
+        {
+            self.ctx.request_repaint_of(ViewportId::ROOT);
         }
         self.poll_open();
 
@@ -488,7 +620,10 @@ impl eframe::App for ViewerApp {
         }
 
         while let Some(path) = self.dock_open_files.try_recv() {
-            self.open_from_dock(ctx, path);
+            self.route_open(ctx, path, OpenOrigin::Dock);
+        }
+        while let Ok((id, path)) = self.drop_rx.try_recv() {
+            self.route_open(ctx, path, OpenOrigin::Drop(id));
         }
         self.root.poll_open();
     }
