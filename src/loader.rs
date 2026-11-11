@@ -21,6 +21,8 @@ pub struct Job {
     pub target: [u32; 2],
     /// ウィンドウサイズ変更などで世代が変わると古い結果は捨てられる
     pub generation: u64,
+    /// ルーペ用の高解像度版（通常のテクスチャとは別に保持する）
+    pub loupe: bool,
 }
 
 pub struct Done {

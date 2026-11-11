@@ -46,6 +46,12 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         }
     }
 
+    /// すべて捨てる（テクスチャなら GPU からも解放される）。
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
     #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.map.len()

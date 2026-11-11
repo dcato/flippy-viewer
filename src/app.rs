@@ -24,6 +24,10 @@ use crate::source::{self, PageSource};
 const TEXTURE_CACHE: usize = 8;
 /// 先読みするページ（現在ページからの相対位置、優先順）。
 const PREFETCH: &[isize] = &[0, 1, 2, -1, 3];
+/// ルーペの倍率。
+const LOUPE_ZOOM: f32 = 2.0;
+/// ルーペ用の高解像度テクスチャの保持数（表示中のページ = 見開きで最大 2 枚）。
+const LOUPE_TEXTURES: usize = 2;
 /// ウィンドウサイズ変更が落ち着くまで待つ時間（秒）。
 const RESIZE_DEBOUNCE: f64 = 0.15;
 const APP_TITLE: &str = "Comic Viewer";
@@ -150,8 +154,13 @@ struct Book {
     pending_target: Option<([u32; 2], f64)>,
     textures: Lru<usize, PageTex>,
     errors: HashMap<usize, String>,
-    /// 先読み計画を最後に出した (ページ, 世代)
-    planned: Option<(usize, u64, bool)>,
+    /// 先読み計画を最後に出した (ページ, 世代, 見開き, ルーペ)
+    planned: Option<(usize, u64, bool, bool)>,
+    /// ルーペ（L キー / 右クリックで切り替え）
+    loupe: bool,
+    /// ルーペ用に、表示中のページを通常の `LOUPE_ZOOM` 倍の解像度でデコードしたもの。
+    /// 届くまでは通常のテクスチャを拡大して見せる。
+    loupe_textures: Lru<usize, PageTex>,
     title_sent_for: Option<(usize, Option<usize>, bool, bool)>,
     spread_mode: bool,
 }
@@ -159,6 +168,14 @@ struct Book {
 struct PageTex {
     tex: TextureHandle,
     target: [u32; 2],
+}
+
+/// ページ表示領域でのクリック。
+struct PageClicks {
+    /// 左クリックの位置（ページ送り）
+    primary: Option<Pos2>,
+    /// 右クリック（ルーペの切り替え）
+    secondary: bool,
 }
 
 impl ViewerApp {
@@ -439,6 +456,8 @@ impl Viewer {
                     textures: Lru::new(TEXTURE_CACHE),
                     errors: HashMap::new(),
                     planned: None,
+                    loupe: false,
+                    loupe_textures: Lru::new(LOUPE_TEXTURES),
                     title_sent_for: None,
                     spread_mode: self.settings.spread_mode,
                 });
@@ -457,6 +476,7 @@ impl Viewer {
         }
         let (
             open_jump,
+            toggle_loupe,
             next,
             prev,
             shift_next,
@@ -486,6 +506,7 @@ impl Viewer {
             let shift = i.modifiers.shift;
             (
                 i.key_pressed(Key::J),
+                i.key_pressed(Key::L),
                 r_next || fwd,
                 r_prev || back,
                 r_next && shift,
@@ -507,6 +528,9 @@ impl Viewer {
                 ..JumpDialog::default()
             });
             return;
+        }
+        if toggle_loupe && let Some(book) = &mut self.book {
+            book.toggle_loupe();
         }
         if toggle_fs {
             ui.ctx()
@@ -586,8 +610,11 @@ impl Viewer {
                 match self.book.as_mut() {
                     None => draw_empty(ui, rect, error.as_deref(), self.open_rx.is_some()),
                     Some(book) => {
-                        let clicked = book.update(ui, rect, rtl);
-                        if let Some(pos) = clicked.filter(|_| self.jump.is_none()) {
+                        let clicks = book.update(ui, rect, rtl);
+                        if clicks.secondary && self.jump.is_none() {
+                            book.toggle_loupe();
+                        }
+                        if let Some(pos) = clicks.primary.filter(|_| self.jump.is_none()) {
                             // 画面の左右半分クリックでページ送り（右綴じなら左クリックで次へ）
                             let left_half = pos.x < rect.center().x;
                             let forward = left_half == rtl;
@@ -744,8 +771,8 @@ impl eframe::App for ViewerApp {
 
 impl Book {
     /// 結果の取り込み → サイズ追従 → 先読み計画 → 描画。クリック位置を返す。
-    fn update(&mut self, ui: &mut egui::Ui, rect: Rect, rtl: bool) -> Option<Pos2> {
-        let now = ui.input(|i| i.time);
+    fn update(&mut self, ui: &mut egui::Ui, rect: Rect, rtl: bool) -> PageClicks {
+        let (now, max_texture_side) = ui.input(|i| (i.time, i.max_texture_side));
         let ppp = ui.ctx().pixels_per_point();
 
         // ---- 1. ワーカーの結果を取り込む（GPU へのアップロードは egui がフレーム末に行う）
@@ -754,6 +781,25 @@ impl Book {
                 continue; // 古いサイズ向けの結果は捨てる
             }
             match done.result {
+                Ok(img) if done.job.loupe => {
+                    let color = egui::ColorImage::from_rgba_unmultiplied(img.size, &img.rgba);
+                    let tex = ui.ctx().load_texture(
+                        format!("loupe-{}", done.job.page),
+                        color,
+                        TextureOptions::LINEAR,
+                    );
+                    self.loupe_textures.insert(
+                        done.job.page,
+                        PageTex {
+                            tex,
+                            target: done.job.target,
+                        },
+                    );
+                }
+                // 高解像度版だけの失敗は、通常の表示には影響させない。
+                Err(e) if done.job.loupe => {
+                    log::warn!("page {} (loupe) failed: {e}", done.job.page);
+                }
                 Ok(img) => {
                     let color = egui::ColorImage::from_rgba_unmultiplied(img.size, &img.rgba);
                     let tex = ui.ctx().load_texture(
@@ -801,10 +847,11 @@ impl Book {
         }
 
         // ---- 3. 先読み計画（ページか世代が変わったときだけ出し直す）
-        if self.planned != Some((self.page, self.generation, self.spread_mode)) {
-            self.planned = Some((self.page, self.generation, self.spread_mode));
+        let plan_key = (self.page, self.generation, self.spread_mode, self.loupe);
+        if self.planned != Some(plan_key) {
+            self.planned = Some(plan_key);
             let n = self.source.len() as isize;
-            let jobs: Vec<Job> = PREFETCH
+            let mut jobs: Vec<Job> = PREFETCH
                 .iter()
                 .map(|d| self.page as isize + d)
                 .filter(|p| (0..n).contains(p))
@@ -820,8 +867,39 @@ impl Book {
                     page,
                     target: self.target,
                     generation: self.generation,
+                    loupe: false,
                 })
                 .collect();
+            if self.loupe {
+                // 表示中のページの高解像度版を、表示中のページの通常版の直後に割り込ませる。
+                let loupe_target = self.loupe_target(max_texture_side);
+                let visible: Vec<usize> = [self.page, self.page + 1]
+                    .into_iter()
+                    .take(if self.spread_mode { 2 } else { 1 })
+                    .filter(|&p| p < self.source.len())
+                    .collect();
+                let at = jobs
+                    .iter()
+                    .take_while(|j| visible.contains(&j.page))
+                    .count();
+                let loupe_jobs = visible
+                    .iter()
+                    .filter(|p| {
+                        !self.errors.contains_key(p)
+                            && self
+                                .loupe_textures
+                                .peek(p)
+                                .is_none_or(|t| t.target != loupe_target)
+                    })
+                    .map(|&page| Job {
+                        page,
+                        target: loupe_target,
+                        generation: self.generation,
+                        loupe: true,
+                    })
+                    .collect::<Vec<_>>();
+                jobs.splice(at..at, loupe_jobs);
+            }
             self.loader.replace_queue(jobs);
         }
 
@@ -850,66 +928,118 @@ impl Book {
 
         // ---- 5. 描画（古いサイズのテクスチャでも、新しいものが来るまではそれを拡縮して出す）
         let response = ui.allocate_rect(rect, Sense::click());
-        if let Some((first_page, second_page)) = spread_pair {
-            let (left_page, right_page) = if rtl {
-                (second_page, first_page)
-            } else {
-                (first_page, second_page)
-            };
-            self.textures.get(&left_page);
-            self.textures.get(&right_page);
-            if let (Some(left_tex), Some(right_tex)) = (
-                self.textures.peek(&left_page),
-                self.textures.peek(&right_page),
-            ) {
-                let left_size = fit_rect(rect, left_tex.tex.size_vec2() / ppp).size();
-                let right_size = fit_rect(rect, right_tex.tex.size_vec2() / ppp).size();
-                let left_center =
-                    rect.center().x - (left_size.x + right_size.x) / 2.0 + left_size.x / 2.0;
-                let right_center = left_center + left_size.x / 2.0 + right_size.x / 2.0;
-                paint_page(
-                    ui,
-                    rect,
-                    left_tex,
-                    Pos2::new(left_center, rect.center().y),
-                    left_size,
-                );
-                paint_page(
-                    ui,
-                    rect,
-                    right_tex,
-                    Pos2::new(right_center, rect.center().y),
-                    right_size,
+        let placed = self.place_pages(rect, ppp, rtl, spread_pair);
+        for &(page, dest) in &placed {
+            if let Some(pt) = self.textures.get(&page) {
+                ui.painter().image(
+                    pt.tex.id(),
+                    dest,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
                 );
             }
-        } else if let Some(pt) = self.textures.get(&self.page) {
-            let tex_size = pt.tex.size_vec2() / ppp; // 物理px → 論理pt
-            let dest = fit_rect(rect, tex_size);
-            ui.painter().image(
-                pt.tex.id(),
-                dest,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else if let Some(err) = self.errors.get(&self.page) {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("Failed to load page {}\n{err}", self.page + 1),
-                egui::FontId::proportional(16.0),
-                Color32::LIGHT_RED,
-            );
-        } else {
-            ui.put(
-                Rect::from_center_size(rect.center(), Vec2::splat(32.0)),
-                egui::Spinner::new(),
-            );
+        }
+        if placed.is_empty() {
+            if let Some(err) = self.errors.get(&self.page) {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("Failed to load page {}\n{err}", self.page + 1),
+                    egui::FontId::proportional(16.0),
+                    Color32::LIGHT_RED,
+                );
+            } else {
+                ui.put(
+                    Rect::from_center_size(rect.center(), Vec2::splat(32.0)),
+                    egui::Spinner::new(),
+                );
+            }
         }
 
-        response
-            .clicked()
-            .then(|| response.interact_pointer_pos())
-            .flatten()
+        // ---- 6. ルーペ（カーソル位置を中心に拡大した円）
+        if self.loupe
+            && let Some(center) = response.hover_pos()
+        {
+            let pages: Vec<(egui::TextureId, Rect)> = placed
+                .iter()
+                .filter_map(|&(page, dest)| {
+                    let tex = self
+                        .loupe_textures
+                        .peek(&page)
+                        .or_else(|| self.textures.peek(&page))?;
+                    Some((tex.tex.id(), dest))
+                })
+                .collect();
+            if !pages.is_empty() {
+                // ルーペの中心が見えるよう、カーソルは消す。
+                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                draw_loupe(ui, rect, center, &pages);
+            }
+        }
+
+        PageClicks {
+            primary: response
+                .clicked()
+                .then(|| response.interact_pointer_pos())
+                .flatten(),
+            secondary: response.secondary_clicked(),
+        }
+    }
+
+    /// 表示するページと、その表示先の矩形（論理 pt）。テクスチャが届いていないページは含めない。
+    fn place_pages(
+        &self,
+        rect: Rect,
+        ppp: f32,
+        rtl: bool,
+        spread_pair: Option<(usize, usize)>,
+    ) -> Vec<(usize, Rect)> {
+        let size_of = |page: usize| {
+            self.textures
+                .peek(&page)
+                .map(|pt| fit_rect(rect, pt.tex.size_vec2() / ppp).size()) // 物理px → 論理pt
+        };
+        match spread_pair {
+            Some((first_page, second_page)) => {
+                let (left_page, right_page) = if rtl {
+                    (second_page, first_page)
+                } else {
+                    (first_page, second_page)
+                };
+                let (Some(left_size), Some(right_size)) = (size_of(left_page), size_of(right_page))
+                else {
+                    return Vec::new();
+                };
+                let left_x = rect.center().x - (left_size.x + right_size.x) / 2.0;
+                let left = Rect::from_center_size(
+                    Pos2::new(left_x + left_size.x / 2.0, rect.center().y),
+                    left_size,
+                );
+                let right = Rect::from_center_size(
+                    Pos2::new(left.max.x + right_size.x / 2.0, rect.center().y),
+                    right_size,
+                );
+                vec![(left_page, left), (right_page, right)]
+            }
+            None => size_of(self.page)
+                .map(|size| vec![(self.page, Rect::from_center_size(rect.center(), size))])
+                .unwrap_or_default(),
+        }
+    }
+
+    /// ルーペ用テクスチャの縮小先サイズ。GPU のテクスチャの上限を超えないようにする。
+    fn loupe_target(&self, max_texture_side: usize) -> [u32; 2] {
+        let max = u32::try_from(max_texture_side).unwrap_or(u32::MAX);
+        self.target
+            .map(|side| ((side as f32 * LOUPE_ZOOM).round() as u32).clamp(1, max))
+    }
+
+    fn toggle_loupe(&mut self) {
+        self.loupe = !self.loupe;
+        if !self.loupe {
+            self.loupe_textures.clear(); // 高解像度版は大きいので、使わないときは持たない
+        }
+        self.planned = None;
     }
 
     fn spread_pair(&self, rect: Rect, ppp: f32) -> Option<(usize, usize)> {
@@ -922,6 +1052,112 @@ impl Book {
         let second_size = second.tex.size_vec2() / ppp;
         spread_fits(rect, first_size, second_size).then_some((self.page, self.page + 1))
     }
+}
+
+/// ルーペを描く。`pages` は (テクスチャ, 通常表示での表示先の矩形)。
+///
+/// ルーペ内の点 p には、通常表示での点 `center + (p - center) / LOUPE_ZOOM` を映す。
+/// egui は円で切り抜けないので、円を多角形にし、各ページの範囲で切り取ってメッシュで描く。
+fn draw_loupe(ui: &egui::Ui, area: Rect, center: Pos2, pages: &[(egui::TextureId, Rect)]) {
+    const SEGMENTS: usize = 96;
+    let radius = (area.width().min(area.height()) * 0.2).clamp(80.0, 220.0);
+    // 情報表示より上、ダイアログより下に描く。
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            ui.scope_id().with("loupe"),
+        ))
+        .with_clip_rect(area);
+
+    painter.circle_filled(
+        center + Vec2::new(0.0, 4.0),
+        radius + 3.0,
+        Color32::from_black_alpha(90),
+    );
+    painter.circle_filled(center, radius, Color32::BLACK);
+
+    let circle: Vec<Pos2> = (0..SEGMENTS)
+        .map(|i| {
+            let angle = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            center + radius * Vec2::angled(angle)
+        })
+        .collect();
+    for &(texture, dest) in pages {
+        // このページが拡大後に占める範囲で、円を切り取る。
+        let magnified = Rect::from_min_max(
+            center + (dest.min - center) * LOUPE_ZOOM,
+            center + (dest.max - center) * LOUPE_ZOOM,
+        );
+        let polygon = clip_polygon_to_rect(&circle, magnified);
+        if polygon.len() < 3 {
+            continue;
+        }
+        let mut mesh = egui::Mesh::with_texture(texture);
+        for &pos in &polygon {
+            let source = center + (pos - center) / LOUPE_ZOOM;
+            let uv = Pos2::new(
+                (source.x - dest.min.x) / dest.width(),
+                (source.y - dest.min.y) / dest.height(),
+            );
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv,
+                color: Color32::WHITE,
+            });
+        }
+        // 円と矩形の共通部分は凸多角形なので、扇形に三角形分割できる。
+        for i in 1..polygon.len() as u32 - 1 {
+            mesh.add_triangle(0, i, i + 1);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+
+    painter.circle_stroke(
+        center,
+        radius,
+        egui::Stroke::new(3.0, Color32::from_gray(25)),
+    );
+    painter.circle_stroke(
+        center,
+        radius - 2.0,
+        egui::Stroke::new(1.5, Color32::from_white_alpha(170)),
+    );
+}
+
+/// 凸多角形を矩形で切り取る（Sutherland–Hodgman）。結果も凸多角形。重ならなければ空。
+fn clip_polygon_to_rect(polygon: &[Pos2], rect: Rect) -> Vec<Pos2> {
+    // (座標軸, 境界値, 境界値以上を残すか)
+    let edges = [
+        (0, rect.min.x, true),
+        (0, rect.max.x, false),
+        (1, rect.min.y, true),
+        (1, rect.max.y, false),
+    ];
+    let coord = |p: Pos2, axis: usize| if axis == 0 { p.x } else { p.y };
+    let mut out = polygon.to_vec();
+    for (axis, bound, keep_greater) in edges {
+        let input = std::mem::take(&mut out);
+        let inside = |p: Pos2| {
+            if keep_greater {
+                coord(p, axis) >= bound
+            } else {
+                coord(p, axis) <= bound
+            }
+        };
+        for (i, &current) in input.iter().enumerate() {
+            let previous = input[(i + input.len() - 1) % input.len()];
+            if inside(current) != inside(previous) {
+                let t = (bound - coord(previous, axis))
+                    / (coord(current, axis) - coord(previous, axis));
+                out.push(previous + (current - previous) * t);
+            }
+            if inside(current) {
+                out.push(current);
+            }
+        }
+    }
+    out
 }
 
 /// `size` のアスペクト比を保って `area` に収め、中央寄せした矩形。
@@ -939,16 +1175,6 @@ fn spread_fits(area: Rect, first: Vec2, second: Vec2) -> bool {
 
 fn page_step(spread_visible: bool, shifted: bool) -> usize {
     if spread_visible && !shifted { 2 } else { 1 }
-}
-
-fn paint_page(ui: &egui::Ui, area: Rect, page: &PageTex, center: Pos2, size: Vec2) {
-    let dest = Rect::from_center_size(center, size).intersect(area);
-    ui.painter().image(
-        page.tex.id(),
-        dest,
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        Color32::WHITE,
-    );
 }
 
 fn draw_empty(ui: &mut egui::Ui, rect: Rect, error: Option<&str>, loading: bool) {
@@ -1014,7 +1240,33 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 
 #[cfg(test)]
 mod tests {
-    use super::{Pos2, Rect, Vec2, page_step, parse_page_number, spread_fits};
+    use super::{
+        Pos2, Rect, Vec2, clip_polygon_to_rect, page_step, parse_page_number, spread_fits,
+    };
+
+    fn square(center: Pos2, half: f32) -> Vec<Pos2> {
+        vec![
+            center + Vec2::new(-half, -half),
+            center + Vec2::new(half, -half),
+            center + Vec2::new(half, half),
+            center + Vec2::new(-half, half),
+        ]
+    }
+
+    #[test]
+    fn clipping_keeps_inside_cuts_partial_and_drops_outside() {
+        let area = Rect::from_min_max(Pos2::ZERO, Pos2::new(100.0, 100.0));
+
+        let inside = square(Pos2::new(50.0, 50.0), 10.0);
+        assert_eq!(clip_polygon_to_rect(&inside, area), inside);
+
+        let partial = clip_polygon_to_rect(&square(Pos2::new(100.0, 50.0), 10.0), area);
+        assert!(partial.len() >= 3);
+        assert!(partial.iter().all(|p| area.expand(1e-3).contains(*p)));
+        assert!(partial.iter().any(|p| (p.x - 100.0).abs() < 1e-3));
+
+        assert!(clip_polygon_to_rect(&square(Pos2::new(300.0, 50.0), 10.0), area).is_empty());
+    }
 
     #[test]
     fn page_number_is_clamped_into_the_book() {
