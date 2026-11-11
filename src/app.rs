@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use egui::{
@@ -35,11 +35,31 @@ type OpenResult = Result<(Arc<dyn PageSource>, usize), String>;
 
 /// ウィンドウの初期設定（ルートと追加ウィンドウで共通）。
 pub fn window_builder() -> ViewportBuilder {
-    ViewportBuilder::default()
+    let builder = ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_inner_size(DEFAULT_WINDOW_SIZE)
         .with_min_inner_size([320.0, 240.0])
-        .with_drag_and_drop(true)
+        .with_drag_and_drop(true);
+    match app_icon() {
+        Some(icon) => builder.with_icon(icon),
+        None => builder,
+    }
+}
+
+/// アプリのアイコン（assets/generate-icon.swift で生成したもの）。
+///
+/// eframe はアイコンが指定されていないと egui のロゴを使い、macOS では起動時に
+/// Dock のアイコンまでそれで上書きしてしまう（.app の .icns より優先される）。
+/// 同じ画像を渡して、.app の外で動かしたとき（`cargo run`）も同じアイコンにする。
+fn app_icon() -> Option<Arc<egui::IconData>> {
+    static ICON: OnceLock<Option<Arc<egui::IconData>>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/comic-viewer.png"))
+            .map(Arc::new)
+            .inspect_err(|error| log::warn!("failed to load the app icon: {error}"))
+            .ok()
+    })
+    .clone()
 }
 
 pub struct ViewerApp {
