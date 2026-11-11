@@ -45,7 +45,12 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn new(source: Arc<dyn PageSource>, ctx: egui::Context) -> Self {
+    /// `viewport` はこのローダーの結果を表示するウィンドウ（結果が届いたらそこだけ再描画する）。
+    pub fn new(
+        source: Arc<dyn PageSource>,
+        ctx: egui::Context,
+        viewport: egui::ViewportId,
+    ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 jobs: VecDeque::new(),
@@ -69,7 +74,7 @@ impl Loader {
             let ctx = ctx.clone();
             let spawned = thread::Builder::new()
                 .name(format!("decode-{i}"))
-                .spawn(move || worker(shared, source, tx, ctx));
+                .spawn(move || worker(shared, source, tx, ctx, viewport));
             if let Err(e) = spawned {
                 log::error!("decode thread spawn failed: {e}");
             }
@@ -110,7 +115,13 @@ impl Drop for Loader {
     }
 }
 
-fn worker(shared: Arc<Shared>, source: Arc<dyn PageSource>, tx: Sender<Done>, ctx: egui::Context) {
+fn worker(
+    shared: Arc<Shared>,
+    source: Arc<dyn PageSource>,
+    tx: Sender<Done>,
+    ctx: egui::Context,
+    viewport: egui::ViewportId,
+) {
     loop {
         let job = {
             let Ok(mut st) = shared.state.lock() else {
@@ -151,6 +162,6 @@ fn worker(shared: Arc<Shared>, source: Arc<dyn PageSource>, tx: Sender<Done>, ct
         if tx.send(Done { job, result }).is_err() {
             return; // Loader が drop 済み
         }
-        ctx.request_repaint();
+        ctx.request_repaint_of(viewport);
     }
 }

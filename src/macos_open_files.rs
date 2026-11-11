@@ -24,8 +24,8 @@ impl DockOpenFiles {
             if sender.send(path).is_ok()
                 && let Some(ctx) = repaint_for_handler.get()
             {
-                // アイドル中でもすぐに開けるよう、次のフレームを要求する。
-                ctx.request_repaint();
+                // アイドル中でもすぐに開けるよう、ルート（App::logic を持つウィンドウ）を起こす。
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
         });
         if cfg!(target_os = "macos") && !installed {

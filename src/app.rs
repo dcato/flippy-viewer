@@ -1,39 +1,94 @@
 //! UI スレッド側。ここではデコードも I/O もしない（ワーカーの結果をテクスチャ化して描くだけ）。
+//!
+//! ウィンドウごとに [`Viewer`] を 1 つ持つ。最初のウィンドウ（ルート）は [`ViewerApp`] が直接持ち、
+//! 追加のウィンドウは egui の deferred viewport として、それぞれ独立に再描画される。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use egui::{Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2};
+use egui::{
+    Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, ViewportBuilder,
+    ViewportCommand, ViewportId,
+};
 
 use crate::cache::Lru;
 use crate::loader::{Job, Loader};
 use crate::macos_open_files::DockOpenFiles;
 use crate::source::{self, PageSource};
 
-/// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。メモリと相談して調整。
+/// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。ウィンドウごと。メモリと相談して調整。
 const TEXTURE_CACHE: usize = 8;
 /// 先読みするページ（現在ページからの相対位置、優先順）。
 const PREFETCH: &[isize] = &[0, 1, 2, -1, 3];
 /// ウィンドウサイズ変更が落ち着くまで待つ時間（秒）。
 const RESIZE_DEBOUNCE: f64 = 0.15;
+const APP_TITLE: &str = "Comic Viewer";
+const DEFAULT_WINDOW_SIZE: Vec2 = Vec2::new(1000.0, 1400.0);
+/// 新しいウィンドウを前のウィンドウから少しずらして出す量（論理 pt）。
+const CASCADE_OFFSET: f32 = 28.0;
 
 type OpenResult = Result<(Arc<dyn PageSource>, usize), String>;
 
+/// ウィンドウの初期設定（ルートと追加ウィンドウで共通）。
+pub fn window_builder() -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_title(APP_TITLE)
+        .with_inner_size(DEFAULT_WINDOW_SIZE)
+        .with_min_inner_size([320.0, 240.0])
+        .with_drag_and_drop(true)
+}
+
 pub struct ViewerApp {
     ctx: egui::Context,
+    /// 最初のウィンドウ。
+    root: Viewer,
+    /// ほかのウィンドウが残っている間にルートが閉じられた場合、アプリを終了せず隠しておく。
+    root_hidden: bool,
+    windows: Vec<ChildWindow>,
+    next_window: u64,
+    dock_open_files: DockOpenFiles,
+}
+
+/// 追加のウィンドウ。描画は deferred viewport のコールバック（メインスレッド）で行う。
+struct ChildWindow {
+    id: ViewportId,
+    /// 毎フレーム同じものを渡す（変えると egui がウィンドウの位置やサイズを変更しにいく）。
+    builder: ViewportBuilder,
+    viewer: Arc<Mutex<Viewer>>,
+    closed: Arc<AtomicBool>,
+}
+
+/// 1 ウィンドウ分の状態。
+struct Viewer {
+    ctx: egui::Context,
+    viewport_id: ViewportId,
     book: Option<Book>,
     error: Option<String>,
+    settings: Settings,
+    open_rx: Option<Receiver<OpenResult>>,
+}
+
+/// キー操作で切り替える表示設定。新しいウィンドウはルートの設定を引き継ぐ。
+#[derive(Clone, Copy)]
+struct Settings {
     /// 右綴じ（→キーで前のページ）。日本の漫画向けにデフォルト true。
     rtl: bool,
     show_info: bool,
     spread_mode: bool,
-    pending_open: Option<PathBuf>,
-    queued_opens: VecDeque<PathBuf>,
-    dock_open_files: DockOpenFiles,
-    open_rx: Option<Receiver<OpenResult>>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            rtl: true,
+            show_info: true,
+            spread_mode: false,
+        }
+    }
 }
 
 struct Book {
@@ -65,23 +120,105 @@ impl ViewerApp {
         dock_open_files: DockOpenFiles,
     ) -> Self {
         dock_open_files.set_context(&cc.egui_ctx);
+        let mut root = Viewer::new(cc.egui_ctx.clone(), ViewportId::ROOT, Settings::default());
+        if let Some(path) = initial {
+            root.open(path);
+        }
         Self {
             ctx: cc.egui_ctx.clone(),
+            root,
+            root_hidden: false,
+            windows: Vec::new(),
+            next_window: 0,
+            dock_open_files,
+        }
+    }
+
+    /// Finder / Dock から開かれたファイルの振り分け:
+    /// ルートがまだ何も開いていなければルートで、そうでなければ新しいウィンドウで開く。
+    fn open_from_dock(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.root.is_empty() {
+            self.root.open(path);
+            if self.root_hidden {
+                self.root_hidden = false;
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+            }
+        } else {
+            self.spawn_window(ctx, path);
+        }
+    }
+
+    fn spawn_window(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let id = ViewportId::from_hash_of(("viewer-window", self.next_window));
+        self.next_window += 1;
+
+        log::info!("opening {} in a new window", path.display());
+        let mut viewer = Viewer::new(self.ctx.clone(), id, self.root.settings);
+        viewer.open(path);
+
+        // ルートの位置を基準に、開いているウィンドウ数に応じて右下へずらす。
+        let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
+        let mut builder = window_builder();
+        if let Some(inner) = inner {
+            builder = builder.with_inner_size(inner.size());
+        }
+        if let Some(outer) = outer {
+            let steps = (self.windows.len() % 8 + 1) as f32;
+            builder = builder.with_position(outer.min + Vec2::splat(CASCADE_OFFSET * steps));
+        }
+
+        self.windows.push(ChildWindow {
+            id,
+            builder,
+            viewer: Arc::new(Mutex::new(viewer)),
+            closed: Arc::new(AtomicBool::new(false)),
+        });
+        // 新しいウィンドウは ui パスの show_viewport_deferred で作られるので、
+        // ルートが隠れていても ui を走らせる。
+        request_root_pass(ctx);
+    }
+}
+
+/// ルートの ui パスを必ず走らせる（ウィンドウの追加・削除は ui パスでしか反映されない）。
+fn request_root_pass(ctx: &egui::Context) {
+    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
+impl Viewer {
+    fn new(ctx: egui::Context, viewport_id: ViewportId, settings: Settings) -> Self {
+        Self {
+            ctx,
+            viewport_id,
             book: None,
             error: None,
-            rtl: true,
-            show_info: true,
-            spread_mode: false,
-            pending_open: initial,
-            queued_opens: VecDeque::new(),
-            dock_open_files,
+            settings,
             open_rx: None,
         }
     }
 
+    /// 何も表示しておらず、読み込み中でもない。
+    fn is_empty(&self) -> bool {
+        self.book.is_none() && self.open_rx.is_none()
+    }
+
+    /// 開いている本を閉じる（テクスチャとローダーを解放する）。
+    fn reset(&mut self) {
+        self.book = None;
+        self.error = None;
+        self.open_rx = None;
+        self.ctx.send_viewport_cmd_to(
+            self.viewport_id,
+            ViewportCommand::Title(APP_TITLE.to_owned()),
+        );
+    }
+
+    /// 読み込み中のものがあれば捨てて、`path` を開き直す。
     fn open(&mut self, path: PathBuf) {
         let thread_path = path.clone();
         let ctx = self.ctx.clone();
+        let viewport_id = self.viewport_id;
         let (tx, rx) = mpsc::channel();
         self.open_rx = Some(rx);
         self.error = None;
@@ -91,8 +228,8 @@ impl ViewerApp {
             .spawn(move || {
                 let result = source::open(&thread_path).map_err(|error| format!("{error:#}"));
                 let _ = tx.send(result);
-                // 結果を取り込むフレーム（ウィンドウが隠れていれば logic）を起こす。
-                ctx.request_repaint();
+                // 結果を取り込むフレーム（ルートが隠れていれば logic）を起こす。
+                ctx.request_repaint_of(viewport_id);
             })
         {
             self.open_rx = None;
@@ -122,7 +259,7 @@ impl ViewerApp {
                 self.error = None;
                 // 旧 Book（とその Loader）はここで drop され、ワーカーは停止する。
                 self.book = Some(Book {
-                    loader: Loader::new(Arc::clone(&src), self.ctx.clone()),
+                    loader: Loader::new(Arc::clone(&src), self.ctx.clone(), self.viewport_id),
                     source: src,
                     page: start,
                     target: [0, 0],
@@ -132,7 +269,7 @@ impl ViewerApp {
                     errors: HashMap::new(),
                     planned: None,
                     title_sent_for: None,
-                    spread_mode: self.spread_mode,
+                    spread_mode: self.settings.spread_mode,
                 });
             }
             Err(error) => self.error = Some(error),
@@ -162,7 +299,7 @@ impl ViewerApp {
             let back = i.key_pressed(Key::PageUp)
                 || i.key_pressed(Key::Backspace)
                 || i.key_pressed(Key::ArrowUp);
-            let (r_next, r_prev) = if self.rtl {
+            let (r_next, r_prev) = if self.settings.rtl {
                 (left, right)
             } else {
                 (right, left)
@@ -192,15 +329,15 @@ impl ViewerApp {
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
         if toggle_rtl {
-            self.rtl = !self.rtl;
+            self.settings.rtl = !self.settings.rtl;
         }
         if toggle_info {
-            self.show_info = !self.show_info;
+            self.settings.show_info = !self.settings.show_info;
         }
         if toggle_spread {
-            self.spread_mode = !self.spread_mode;
+            self.settings.spread_mode = !self.settings.spread_mode;
             if let Some(book) = &mut self.book {
-                book.spread_mode = self.spread_mode;
+                book.spread_mode = self.settings.spread_mode;
                 if book.spread_mode && book.source.len() > 1 && book.page + 1 == book.source.len() {
                     book.page -= 1;
                 }
@@ -238,34 +375,14 @@ impl ViewerApp {
             }
         }
     }
-}
 
-impl eframe::App for ViewerApp {
-    /// `ui` の直前に毎回呼ばれ、ウィンドウが他のウィンドウに隠れていて `ui` が呼ばれないときも
-    /// `request_repaint` で呼ばれる。Finder / Dock から開いたファイルを取りこぼさないよう、
-    /// ファイルを開く処理はここで行う（描画はしない）。
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        while let Some(path) = self.dock_open_files.try_recv() {
-            self.queued_opens.push_back(path);
-        }
-        if self.open_rx.is_none()
-            && let Some(path) = self
-                .pending_open
-                .take()
-                .or_else(|| self.queued_opens.pop_front())
-        {
-            self.open(path);
+    /// 1 ウィンドウ分の描画。ルートは `App::ui` から、追加ウィンドウは deferred viewport から呼ばれる。
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        // ---- このウィンドウへのドラッグ&ドロップは、このウィンドウで開き直す
+        if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            self.open(p);
         }
         self.poll_open();
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // ---- ドラッグ&ドロップ（入力は表示中のフレームにしか届かないので ui 側で受ける）
-        if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.queued_opens.push_back(p);
-            // 開く処理は次の logic で行う。
-            ui.request_repaint();
-        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
@@ -273,11 +390,11 @@ impl eframe::App for ViewerApp {
                 let rect = ui.max_rect();
                 self.handle_input(ui, rect);
 
-                let rtl = self.rtl;
-                let show_info = self.show_info;
+                let rtl = self.settings.rtl;
+                let show_info = self.settings.show_info;
                 let error = self.error.clone();
                 match self.book.as_mut() {
-                    None => draw_empty(ui, rect, error.as_deref()),
+                    None => draw_empty(ui, rect, error.as_deref(), self.open_rx.is_some()),
                     Some(book) => {
                         let clicked = book.update(ui, rect, rtl);
                         if let Some(pos) = clicked {
@@ -309,6 +426,68 @@ impl eframe::App for ViewerApp {
                     }
                 }
             });
+    }
+}
+
+/// 追加ウィンドウの deferred viewport コールバックの中身。
+fn child_window_ui(ui: &mut egui::Ui, viewer: &Mutex<Viewer>, closed: &AtomicBool) {
+    if closed.load(Ordering::Relaxed) {
+        return; // ルートの次の ui パスで取り除かれる
+    }
+    if ui.input(|i| i.viewport().close_requested()) {
+        // ルート以外の viewport は自動では閉じないので、ルートの次のパスで show をやめて閉じる。
+        closed.store(true, Ordering::Relaxed);
+        request_root_pass(ui.ctx());
+        return;
+    }
+    viewer.lock().unwrap_or_else(PoisonError::into_inner).ui(ui);
+}
+
+impl eframe::App for ViewerApp {
+    /// `ui` の直前に毎回呼ばれ、ルートが他のウィンドウに隠れていたり非表示にしていて `ui` が
+    /// 呼ばれないときも `request_repaint` で呼ばれる。Finder / Dock から開いたファイルを
+    /// 取りこぼさないよう、その振り分けはここで行う（描画はしない）。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // ---- ルートを閉じる操作: ほかのウィンドウが残っていれば、終了せずに空にして隠す
+        if ctx.input(|i| i.viewport().close_requested()) && !self.windows.is_empty() {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
+            self.root.reset();
+            self.root_hidden = true;
+        }
+
+        // ---- 閉じられた追加ウィンドウを取り除く（Viewer とテクスチャは viewport と一緒に解放される）
+        let before = self.windows.len();
+        self.windows.retain(|w| !w.closed.load(Ordering::Relaxed));
+        if self.windows.len() != before {
+            request_root_pass(ctx);
+        }
+        // 隠れたルートしか残っていなければ終了する。
+        if self.root_hidden && self.windows.is_empty() {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
+
+        while let Some(path) = self.dock_open_files.try_recv() {
+            self.open_from_dock(ctx, path);
+        }
+        self.root.poll_open();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 追加ウィンドウは、ルートの ui パスで毎回 show し続けている間だけ存在する。
+        for window in &self.windows {
+            let viewer = Arc::clone(&window.viewer);
+            let closed = Arc::clone(&window.closed);
+            ui.ctx().show_viewport_deferred(
+                window.id,
+                window.builder.clone(),
+                move |ui, _class| {
+                    child_window_ui(ui, &viewer, &closed);
+                },
+            );
+        }
+
+        self.root.ui(ui);
     }
 }
 
@@ -521,7 +700,14 @@ fn paint_page(ui: &egui::Ui, area: Rect, page: &PageTex, center: Pos2, size: Vec
     );
 }
 
-fn draw_empty(ui: &mut egui::Ui, rect: Rect, error: Option<&str>) {
+fn draw_empty(ui: &mut egui::Ui, rect: Rect, error: Option<&str>, loading: bool) {
+    if loading {
+        ui.put(
+            Rect::from_center_size(rect.center(), Vec2::splat(32.0)),
+            egui::Spinner::new(),
+        );
+        return;
+    }
     let mut text = "Drop a folder, image, or .zip / .cbz / .rar / .cbr here".to_owned();
     if let Some(e) = error {
         text.push_str("\n\n");

@@ -23,11 +23,7 @@ fn main() -> eframe::Result {
     let dock_open_files = macos_open_files::DockOpenFiles::install();
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Comic Viewer")
-            .with_inner_size([1000.0, 1400.0])
-            .with_min_inner_size([320.0, 240.0])
-            .with_drag_and_drop(true),
+        viewport: app::window_builder(),
         ..Default::default()
     };
 
