@@ -108,6 +108,16 @@ struct Viewer {
     /// 読み込み中に「このページを表示して」と頼まれたときのページ名。読み込み完了時に適用する。
     goto_page: Option<String>,
     drop_tx: Sender<(ViewportId, PathBuf)>,
+    /// J キーで開く「ページへ移動」ダイアログ。開いている間は通常のキー操作を止める。
+    jump: Option<JumpDialog>,
+}
+
+/// 「ページへ移動」ダイアログの入力状態。
+#[derive(Default)]
+struct JumpDialog {
+    text: String,
+    /// 開いた直後に入力欄へフォーカスを移す
+    focus_pending: bool,
 }
 
 /// キー操作で切り替える表示設定。新しいウィンドウはルートの設定を引き継ぐ。
@@ -282,6 +292,19 @@ impl ViewerApp {
     }
 }
 
+/// ダイアログに入力された 1 始まりのページ番号を、0 始まりのページ番号にする。
+/// 範囲外は端に寄せる（0 → 最初のページ、全ページ数より大きい → 最後のページ）。
+/// 数字が入力されていなければ `None`。
+fn parse_page_number(text: &str, total: usize) -> Option<usize> {
+    let digits = text.trim();
+    if total == 0 || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // usize に収まらないほど大きな数も「最後のページ」として扱う。
+    let page = digits.parse::<usize>().unwrap_or(usize::MAX);
+    Some(page.clamp(1, total) - 1)
+}
+
 /// ページ名（ファイル名）からページ番号を探す。
 fn find_page(source: &dyn PageSource, name: &str) -> Option<usize> {
     (0..source.len()).find(|&i| source.page_name(i) == name)
@@ -316,6 +339,7 @@ impl Viewer {
             book_path: None,
             goto_page: None,
             drop_tx,
+            jump: None,
         }
     }
 
@@ -331,6 +355,7 @@ impl Viewer {
         self.open_rx = None;
         self.book_path = None;
         self.goto_page = None;
+        self.jump = None;
         self.ctx.send_viewport_cmd_to(
             self.viewport_id,
             ViewportCommand::Title(APP_TITLE.to_owned()),
@@ -426,7 +451,12 @@ impl Viewer {
     }
 
     fn handle_input(&mut self, ui: &egui::Ui, rect: Rect) {
+        // ダイアログの入力中は、数字や Backspace / Esc をページ送りなどに使わない。
+        if self.jump.is_some() {
+            return;
+        }
         let (
+            open_jump,
             next,
             prev,
             shift_next,
@@ -455,6 +485,7 @@ impl Viewer {
             };
             let shift = i.modifiers.shift;
             (
+                i.key_pressed(Key::J),
                 r_next || fwd,
                 r_prev || back,
                 r_next && shift,
@@ -470,6 +501,13 @@ impl Viewer {
             )
         });
 
+        if open_jump && self.book.is_some() {
+            self.jump = Some(JumpDialog {
+                focus_pending: true,
+                ..JumpDialog::default()
+            });
+            return;
+        }
         if toggle_fs {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
@@ -549,7 +587,7 @@ impl Viewer {
                     None => draw_empty(ui, rect, error.as_deref(), self.open_rx.is_some()),
                     Some(book) => {
                         let clicked = book.update(ui, rect, rtl);
-                        if let Some(pos) = clicked {
+                        if let Some(pos) = clicked.filter(|_| self.jump.is_none()) {
                             // 画面の左右半分クリックでページ送り（右綴じなら左クリックで次へ）
                             let left_half = pos.x < rect.center().x;
                             let forward = left_half == rtl;
@@ -578,6 +616,64 @@ impl Viewer {
                     }
                 }
             });
+
+        self.show_jump_dialog(ui);
+    }
+
+    /// 「ページへ移動」ダイアログ。Enter / Go で移動（空欄なら何もせず閉じる）、
+    /// Esc / Cancel / 外側クリックで閉じる。
+    fn show_jump_dialog(&mut self, ui: &egui::Ui) {
+        let (Some(dialog), Some(book)) = (&mut self.jump, &mut self.book) else {
+            self.jump = None;
+            return;
+        };
+        let total = book.source.len();
+        let current = book.page + 1;
+
+        let modal = egui::Modal::new(egui::Id::unique(("jump-to-page", self.viewport_id))).show(
+            ui.ctx(),
+            |ui| {
+                ui.set_width(168.0);
+                ui.heading("Go to page");
+                ui.add_space(6.0);
+
+                let mut submit = false;
+                ui.horizontal(|ui| {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut dialog.text)
+                            .hint_text(current.to_string())
+                            .char_limit(total.to_string().len())
+                            .desired_width(72.0)
+                            .align(egui::Align2::RIGHT_CENTER),
+                    );
+                    if dialog.focus_pending {
+                        edit.request_focus();
+                        dialog.focus_pending = false;
+                    }
+                    // 開いたときの J キーの文字などが入らないよう、数字以外は捨てる。
+                    dialog.text.retain(|c| c.is_ascii_digit());
+                    ui.label(format!("/ {total}"));
+                    submit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+                ui.add_space(6.0);
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    submit |= ui.button("Go").clicked();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+                (submit, cancel)
+            },
+        );
+
+        let (submit, cancel) = modal.inner;
+        if submit && let Some(page) = parse_page_number(&dialog.text, total) {
+            book.page = page;
+        }
+        if submit || cancel || modal.should_close() {
+            self.jump = None;
+        }
     }
 }
 
@@ -918,7 +1014,19 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 
 #[cfg(test)]
 mod tests {
-    use super::{Pos2, Rect, Vec2, page_step, spread_fits};
+    use super::{Pos2, Rect, Vec2, page_step, parse_page_number, spread_fits};
+
+    #[test]
+    fn page_number_is_clamped_into_the_book() {
+        assert_eq!(parse_page_number("1", 120), Some(0));
+        assert_eq!(parse_page_number(" 120 ", 120), Some(119));
+        assert_eq!(parse_page_number("0", 120), Some(0));
+        assert_eq!(parse_page_number("121", 120), Some(119));
+        assert_eq!(parse_page_number("99999999999999999999999", 120), Some(119));
+        assert_eq!(parse_page_number("", 120), None);
+        assert_eq!(parse_page_number("-3", 120), None);
+        assert_eq!(parse_page_number("5", 0), None);
+    }
 
     #[test]
     fn spread_requires_two_single_page_sizes_to_fit_without_shrinking() {

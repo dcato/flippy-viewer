@@ -32,6 +32,7 @@ VS Code では推奨拡張（rust-analyzer, CodeLLDB など）を入れ、F5 で
 | Space / PageDown / ↓ | 次のページ |
 | PageUp / Backspace / ↑ | 前のページ |
 | Home / End | 最初 / 最後 |
+| J | ページ番号を指定して移動（ダイアログに全ページ数を表示） |
 | 画面の左右クリック | ページ送り |
 | F / F11 | フルスクリーン切替（Esc で解除） |
 | R | 右綴じ / 左綴じ 切替 |
