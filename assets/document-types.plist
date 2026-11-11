@@ -17,6 +17,8 @@
       <string>bmp</string>
       <string>tif</string>
       <string>tiff</string>
+      <string>avif</string>
+      <string>jxl</string>
       <string>zip</string>
       <string>cbz</string>
       <string>rar</string>

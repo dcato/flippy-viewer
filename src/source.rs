@@ -12,7 +12,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::natsort::natural_cmp;
 
-const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff"];
+const IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "jxl", "avif",
+];
 const ARCHIVE_EXTS: &[&str] = &["zip", "cbz"];
 const RAR_EXTS: &[&str] = &["rar", "cbr"];
 const RAR_CACHE_PAGES: usize = 8;

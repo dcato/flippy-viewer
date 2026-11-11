@@ -24,7 +24,13 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
   - iced: 画像のキャッシュは描画エンジン内部の管理で、「今のうちに GPU に上げておく」制御が直接的でない。
     バージョン間の API 変更も大きい。
   - egui: `TextureHandle` を自分で持てる＝**どのページを GPU に置いておくかを完全に制御できる**。依存も少ない。
-- 画像デコード: `image` 0.25（JPEG は内部で zune-jpeg を使う）。AVIF は dav1d（ネイティブライブラリ）が必要なので保留。
+- 画像デコード: `image` 0.25（JPEG は内部で zune-jpeg を使う）。
+  - JPEG XL: `jxl`（jxl-rs、Chrome / Firefox と同じ Rust 製デコーダ）。`jxl-image-rs-integration` で
+    `image::load_from_memory` に登録している。`jxl` を直接依存に入れているのは SIMD を有効にするため。
+  - AVIF: `image` の `avif-native` は C ライブラリの dav1d が必要なので使わず、`avif-decode`
+    （rav1d = dav1d の Rust 移植）でデコードする。グリッド（コラージュ）形式の AVIF は未対応。
+    x86 / x86_64 では rav1d のアセンブリのビルドに **nasm** が必要（Apple Silicon では不要）。
+  - 巨大画像は約 1.34 億ピクセル（`image` の既定のメモリ上限 512MiB 相当）を超えるとエラーにする。
 - リサイズ: `fast_image_resize` 6（SIMD、Lanczos3）。巨大なテクスチャを GPU に縮小させるとエイリアシングが出るため、CPU で縮小する。
 - アーカイブ: `zip` 8（deflate のみ有効）。
 
@@ -114,6 +120,8 @@ RUST_LOG=comic_viewer=debug cargo run --release -- <path>   # デコード時間
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo fmt
+# 手元の画像フォルダで、デコード時間と壊れたファイルで落ちないことを確認する
+COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture
 ```
 
 ## ロードマップ（優先順。上から順に、頼まれたものだけ実装する）
@@ -124,7 +132,7 @@ cargo fmt
 4. zip 内の Shift_JIS ファイル名への対応（`name_raw()` + `encoding_rs` で判定）
 5. ファイルを開くダイアログ（`rfd`）、最近開いたファイル、ページ位置の記憶（`eframe` の persistence 機能）
 6. Windows でのビルド確認と配布（MSVC ツールチェイン）、macOS の .app 化（`cargo-bundle` など）
-7. AVIF / JPEG XL への対応（必要になったら）
+7. ~~AVIF / JPEG XL への対応~~（対応済み）
 
 ## コーディング規約
 

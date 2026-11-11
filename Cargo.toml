@@ -5,7 +5,7 @@ members = ["crates/macos-open-documents"]
 name = "comic-viewer"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"   # egui 0.37 の MSRV
+rust-version = "1.98"   # avif-decode 3 の MSRV（egui 0.37 は 1.95）
 description = "Fast, minimal comic / image viewer for macOS and Windows (egui)"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -30,6 +30,14 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
 ] }
 fast_image_resize = "6"
+# JPEG XL（Rust 製デコーダ jxl-rs）。image の load_from_memory から使えるようにするフック。
+jxl-image-rs-integration = "0.8"
+# 上のクレートは jxl を SIMD なし（default-features = false）で使うので、ここで SIMD を有効にする。
+jxl = "=0.8.0"
+# AVIF（AV1 は rav1d = dav1d の Rust 移植でデコードするので、C ライブラリ不要）。
+avif-decode = { version = "3", default-features = false }  # 既定の "binary"（CLI 用）は不要
+# AVIF の画像サイズをデコード前に調べる（avif-decode が内部で使っているものと同じ）。
+avif-parse = "2.1"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 unrar = "0.5.8"
 tempfile = "3"

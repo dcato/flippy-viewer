@@ -1,5 +1,7 @@
 //! デコード + 表示サイズへの縮小。ワーカースレッドから呼ばれる（UI スレッドでは呼ばない）。
 
+use std::sync::Once;
+
 use anyhow::{Context as _, Result};
 use fast_image_resize as fir;
 
@@ -13,11 +15,85 @@ pub struct Decoded {
     pub source_size: [u32; 2],
 }
 
+/// `image` に標準では入っていない形式のデコーダを登録する（最初の 1 回だけ）。
+fn register_extra_decoders() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // JPEG XL: 以降 image::load_from_memory が JXL も判定・デコードできるようになる。
+        jxl_image_rs_integration::register_image_decoding_hook();
+    });
+}
+
+/// デコードを許す最大ピクセル数。`image` の既定のメモリ上限（512MiB）を RGBA8 に換算した値に合わせる。
+/// それを超える JPEG / PNG / JXL などは `image` 側が "Memory limit exceeded" で断る。
+const MAX_DECODE_PIXELS: u64 = 512 * 1024 * 1024 / 4;
+
+/// 形式を判定して RGBA8 にデコードする。
+fn decode_rgba8(bytes: &[u8]) -> Result<image::RgbaImage> {
+    // AVIF は image の標準のデコーダ（C ライブラリの dav1d が必要）を使わず、avif-decode で読む。
+    if image::guess_format(bytes).ok() == Some(image::ImageFormat::Avif) {
+        return decode_avif(bytes).context("AVIF のデコードに失敗");
+    }
+    register_extra_decoders();
+    Ok(image::load_from_memory(bytes)
+        .context("画像のデコードに失敗")?
+        .into_rgba8())
+}
+
+/// AVIF → RGBA8。10/12bit は上位 8bit に落とし、透過がなければ不透明にする。
+fn decode_avif(bytes: &[u8]) -> Result<image::RgbaImage> {
+    use avif_decode::Image;
+
+    // 巨大な画像は、デコード前に寸法だけ見て断る（20000x20000 だとデコード中に数 GB 使う）。
+    let meta = avif_parse::read_avif(&mut &bytes[..])?.primary_item_metadata()?;
+    let (w, h) = (meta.max_frame_width.get(), meta.max_frame_height.get());
+    if u64::from(w) * u64::from(h) > MAX_DECODE_PIXELS {
+        anyhow::bail!("画像が大きすぎます（{w}x{h}）");
+    }
+
+    let image = avif_decode::Decoder::from_avif(bytes)?.to_image()?;
+    let (width, height) = match &image {
+        Image::Rgb8(i) => (i.width(), i.height()),
+        Image::Rgb16(i) => (i.width(), i.height()),
+        Image::Rgba8(i) => (i.width(), i.height()),
+        Image::Rgba16(i) => (i.width(), i.height()),
+        Image::Gray8(i) => (i.width(), i.height()),
+        Image::Gray16(i) => (i.width(), i.height()),
+    };
+    let mut out = Vec::new();
+    out.try_reserve_exact(width * height * 4)
+        .context("メモリを確保できません")?;
+    let hi = |v: u16| (v >> 8) as u8;
+    match &image {
+        Image::Rgb8(i) => i
+            .pixels()
+            .for_each(|p| out.extend_from_slice(&[p.r, p.g, p.b, 255])),
+        Image::Rgb16(i) => i
+            .pixels()
+            .for_each(|p| out.extend_from_slice(&[hi(p.r), hi(p.g), hi(p.b), 255])),
+        Image::Rgba8(i) => i
+            .pixels()
+            .for_each(|p| out.extend_from_slice(&[p.r, p.g, p.b, p.a])),
+        Image::Rgba16(i) => i
+            .pixels()
+            .for_each(|p| out.extend_from_slice(&[hi(p.r), hi(p.g), hi(p.b), hi(p.a)])),
+        Image::Gray8(i) => i.pixels().for_each(|p| {
+            let v = p.value();
+            out.extend_from_slice(&[v, v, v, 255]);
+        }),
+        Image::Gray16(i) => i.pixels().for_each(|p| {
+            let v = hi(p.value());
+            out.extend_from_slice(&[v, v, v, 255]);
+        }),
+    }
+    image::RgbaImage::from_raw(width as u32, height as u32, out)
+        .context("AVIF のピクセル数が合いません")
+}
+
 /// `bytes` をデコードし、`max` = [幅, 高さ]（物理ピクセル）に収まるよう縮小する。
 /// 拡大はしない（拡大表示は GPU の線形補間に任せる）。
 pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
-    let img = image::load_from_memory(bytes).context("画像のデコードに失敗")?;
-    let rgba = img.into_rgba8();
+    let rgba = decode_rgba8(bytes)?;
     let (w, h) = rgba.dimensions();
     let source_size = [w, h];
 
@@ -52,4 +128,73 @@ pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
         rgba: dst.into_vec(),
         source_size,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_fit;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+            if path.is_dir() {
+                collect_files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    /// 手元のサンプル画像で、デコード時間と「落ちない」ことを確認する（通常の `cargo test` では動かない）。
+    ///
+    /// `COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn decode_samples() {
+        let Some(dir) = std::env::var_os("COMIC_VIEWER_SAMPLES") else {
+            return;
+        };
+        let mut files = Vec::new();
+        collect_files(Path::new(&dir), &mut files);
+        files.sort();
+        for path in files {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let started = Instant::now();
+            let result = catch_unwind(AssertUnwindSafe(|| decode_fit(&bytes, [1600, 2400])));
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let outcome = match result {
+                Ok(Ok(d)) => {
+                    // COMIC_VIEWER_SAMPLES_OUT を指定すると、目視確認用に PNG で書き出す。
+                    if let (Some(out), Some(name)) = (
+                        std::env::var_os("COMIC_VIEWER_SAMPLES_OUT"),
+                        path.file_name(),
+                    ) && let Some(img) =
+                        image::RgbaImage::from_raw(d.size[0] as u32, d.size[1] as u32, d.rgba)
+                    {
+                        let mut file = PathBuf::from(out).join(name);
+                        file.set_extension("png");
+                        let _ = img.save(file);
+                    }
+                    format!(
+                        "ok   {}x{} -> {}x{}",
+                        d.source_size[0], d.source_size[1], d.size[0], d.size[1]
+                    )
+                }
+                Ok(Err(e)) => format!("err  {e:#}"),
+                Err(_) => "PANIC".to_owned(),
+            };
+            println!(
+                "{ms:8.1} ms  {:>9} B  {}  {outcome}",
+                bytes.len(),
+                path.strip_prefix(&dir).unwrap_or(&path).display()
+            );
+        }
+    }
 }
