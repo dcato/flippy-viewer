@@ -64,6 +64,7 @@ impl ViewerApp {
         initial: Option<PathBuf>,
         dock_open_files: DockOpenFiles,
     ) -> Self {
+        dock_open_files.set_context(&cc.egui_ctx);
         Self {
             ctx: cc.egui_ctx.clone(),
             book: None,
@@ -80,6 +81,7 @@ impl ViewerApp {
 
     fn open(&mut self, path: PathBuf) {
         let thread_path = path.clone();
+        let ctx = self.ctx.clone();
         let (tx, rx) = mpsc::channel();
         self.open_rx = Some(rx);
         self.error = None;
@@ -89,6 +91,8 @@ impl ViewerApp {
             .spawn(move || {
                 let result = source::open(&thread_path).map_err(|error| format!("{error:#}"));
                 let _ = tx.send(result);
+                // 結果を取り込むフレーム（ウィンドウが隠れていれば logic）を起こす。
+                ctx.request_repaint();
             })
         {
             self.open_rx = None;
@@ -237,11 +241,10 @@ impl ViewerApp {
 }
 
 impl eframe::App for ViewerApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // ---- ファイルを開く（起動引数 / ドラッグ&ドロップ）
-        if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.queued_opens.push_back(p);
-        }
+    /// `ui` の直前に毎回呼ばれ、ウィンドウが他のウィンドウに隠れていて `ui` が呼ばれないときも
+    /// `request_repaint` で呼ばれる。Finder / Dock から開いたファイルを取りこぼさないよう、
+    /// ファイルを開く処理はここで行う（描画はしない）。
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Some(path) = self.dock_open_files.try_recv() {
             self.queued_opens.push_back(path);
         }
@@ -254,6 +257,15 @@ impl eframe::App for ViewerApp {
             self.open(path);
         }
         self.poll_open();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // ---- ドラッグ&ドロップ（入力は表示中のフレームにしか届かないので ui 側で受ける）
+        if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            self.queued_opens.push_back(p);
+            // 開く処理は次の logic で行う。
+            ui.request_repaint();
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))

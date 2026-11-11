@@ -713,13 +713,13 @@ name = "comic-viewer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cc",
  "eframe",
  "egui",
  "env_logger",
  "fast_image_resize",
  "image",
  "log",
+ "macos-open-documents",
  "tempfile",
  "unrar",
  "zip",
@@ -1959,6 +1959,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "macos-open-documents"
+version = "0.1.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+]
 
 [[package]]
 name = "memchr"

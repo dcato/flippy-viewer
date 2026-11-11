@@ -50,6 +50,8 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 | `src/source.rs` | フォルダ / zip・cbz からページ一覧とバイト列を供給 |
 | `src/cache.rs` | 小容量 LRU（依存なし） |
 | `src/natsort.rs` | ファイル名の自然順比較（依存なし） |
+| `src/macos_open_files.rs` | Finder / Dock から開かれたファイルを UI スレッドへ渡す（`App::logic` で取り込む） |
+| `crates/macos-open-documents` | macOS の Apple Event（`kAEOpenDocuments`）の受信。`objc2` を使うため `unsafe` はこのクレートに隔離 |
 
 ### 性能に関する設計ルール（必ず守る）
 

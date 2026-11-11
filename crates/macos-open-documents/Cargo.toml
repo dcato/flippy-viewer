@@ -1,0 +1,30 @@
+[package]
+name = "macos-open-documents"
+version = "0.1.0"
+edition = "2024"
+description = "Receive macOS 'open documents' Apple Events (Finder / Dock) without Objective-C sources"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# winit が既に依存している objc2 系と同じバージョンを使う（依存ツリーを増やさない）。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSNotification",
+    "NSObject",
+    "NSString",
+    "NSThread",
+    "NSURL",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+] }
+
+[lints.clippy]
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"

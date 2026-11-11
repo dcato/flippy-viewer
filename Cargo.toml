@@ -1,3 +1,6 @@
+[workspace]
+members = ["crates/macos-open-documents"]
+
 [package]
 name = "comic-viewer"
 version = "0.1.0"
@@ -33,9 +36,7 @@ tempfile = "3"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
-
-[build-dependencies]
-cc = "1"
+macos-open-documents = { path = "crates/macos-open-documents" }
 
 [lints.rust]
 unsafe_code = "forbid"

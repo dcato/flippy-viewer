@@ -19,6 +19,9 @@ fn main() -> eframe::Result {
 
     let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
 
+    // Finder / Dock からの「書類を開く」は起動処理の途中で届くので、run_native より前に登録する。
+    let dock_open_files = macos_open_files::DockOpenFiles::install();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Comic Viewer")
@@ -31,12 +34,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "comic-viewer",
         options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::ViewerApp::new(
-                cc,
-                initial,
-                macos_open_files::DockOpenFiles::new(),
-            )))
-        }),
+        Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, initial, dock_open_files)))),
     )
 }
