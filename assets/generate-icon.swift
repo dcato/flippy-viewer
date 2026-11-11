@@ -1,197 +1,137 @@
+// アプリアイコンを生成する: リキッドグラス風の「見開きのガラス」。
+// リポジトリのルートで実行する: swift assets/generate-icon.swift [出力 PNG]
+// assets/comic-viewer.png（1024px）と assets/comic-viewer.icns を書き出す。
 import AppKit
 import CoreGraphics
-import CoreText
 import Foundation
 
 let side = 1024
 let output = CommandLine.arguments.dropFirst().first ?? "assets/comic-viewer.png"
-let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+
+func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
+    CGColor(colorSpace: cs, components: [r, g, b, a])!
+}
+func hex(_ v: UInt32, _ a: CGFloat = 1) -> CGColor {
+    rgb(CGFloat((v >> 16) & 0xff) / 255, CGFloat((v >> 8) & 0xff) / 255, CGFloat(v & 0xff) / 255, a)
+}
+func gradient(_ colors: [CGColor], _ locations: [CGFloat]? = nil) -> CGGradient {
+    CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: locations)!
+}
+func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
+    CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+}
+
+// macOS のアイコングリッド: 1024 中 824 の角丸正方形（余白は影のため）。
+let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
+let tilePath = rounded(tile, 185)
+
+/// 背景タイル: グラデーション + ぼんやりした色の光 + 縁のハイライト。
+func drawTile(_ c: CGContext, top: CGColor, bottom: CGColor, glows: [(CGPoint, CGFloat, CGColor)]) {
+    c.saveGState()
+    c.setShadow(offset: CGSize(width: 0, height: -18), blur: 40, color: rgb(0, 0, 0, 0.35))
+    c.addPath(tilePath); c.setFillColor(bottom); c.fillPath()
+    c.restoreGState()
+
+    c.saveGState()
+    c.addPath(tilePath); c.clip()
+    c.drawLinearGradient(gradient([top, bottom]), start: CGPoint(x: 0, y: tile.maxY),
+                         end: CGPoint(x: 0, y: tile.minY), options: [])
+    for (p, r, col) in glows {
+        c.drawRadialGradient(gradient([col, col.copy(alpha: 0)!]), startCenter: p, startRadius: 0,
+                             endCenter: p, endRadius: r, options: [])
+    }
+    c.restoreGState()
+    rimLight(c, tilePath, width: 6, strength: 0.55)
+}
+
+/// 縁の光（左上が明るく右下へ消える）。リキッドグラスの「縁で光が屈折する」感じ。
+func rimLight(_ c: CGContext, _ path: CGPath, width: CGFloat, strength: CGFloat) {
+    let box = path.boundingBox
+    c.saveGState()
+    c.addPath(path); c.clip()
+    c.addPath(path); c.setLineWidth(width * 2); c.replacePathWithStrokedPath(); c.clip()
+    c.drawLinearGradient(
+        gradient([rgb(1, 1, 1, strength), rgb(1, 1, 1, strength * 0.08), rgb(1, 1, 1, strength * 0.45)],
+                 [0, 0.55, 1]),
+        start: CGPoint(x: box.minX, y: box.maxY), end: CGPoint(x: box.maxX, y: box.minY), options: [])
+    c.restoreGState()
+}
+
+/// ガラスの板: 影 → 半透明の白（上ほど明るい）→ 色味 → 上部の映り込み → 縁の光。
+func glass(_ c: CGContext, _ path: CGPath, tint: CGColor, tintAlpha: CGFloat = 0.22,
+           shadow: CGFloat = 0.28, highlight: CGFloat = 0.35) {
+    let box = path.boundingBox
+    c.saveGState()
+    c.setShadow(offset: CGSize(width: 0, height: -box.height * 0.04), blur: box.height * 0.08,
+                color: rgb(0, 0, 0, shadow))
+    c.addPath(path); c.setFillColor(tint.copy(alpha: tintAlpha)!); c.fillPath()
+    c.restoreGState()
+
+    c.saveGState()
+    c.addPath(path); c.clip()
+    c.drawLinearGradient(gradient([rgb(1, 1, 1, 0.42), rgb(1, 1, 1, 0.10), rgb(1, 1, 1, 0.18)], [0, 0.6, 1]),
+                         start: CGPoint(x: box.minX, y: box.maxY), end: CGPoint(x: box.maxX, y: box.minY),
+                         options: [])
+    // 上部の柔らかい映り込み
+    let hl = CGPoint(x: box.minX + box.width * 0.3, y: box.maxY)
+    c.drawRadialGradient(gradient([rgb(1, 1, 1, highlight), rgb(1, 1, 1, 0)]), startCenter: hl,
+                         startRadius: 0, endCenter: hl, endRadius: box.width * 0.75, options: [])
+    // 下端の内側の陰（厚みを出す）
+    c.drawLinearGradient(gradient([rgb(0, 0, 0, 0), rgb(0, 0, 0, 0.10)]),
+                         start: CGPoint(x: 0, y: box.minY + box.height * 0.25),
+                         end: CGPoint(x: 0, y: box.minY), options: [])
+    c.restoreGState()
+    rimLight(c, path, width: max(3, box.width * 0.008), strength: 0.95)
+}
+
+// ---- 見開きのガラス（コマ割りの入ったページ 2 枚）
+func iconA(_ c: CGContext) {
+    drawTile(c, top: hex(0x3FD0C9), bottom: hex(0x1D5FA8), glows: [
+        (CGPoint(x: 260, y: 820), 420, hex(0x9BF5E4, 0.55)),
+        (CGPoint(x: 820, y: 220), 380, hex(0x6A5CFF, 0.45)),
+    ])
+    // 左右のページ（中央で少し重なり、外側へ開く）
+    let w: CGFloat = 270, h: CGFloat = 400
+    for (dx, angle, tint) in [(-1.0, 0.09, hex(0xFFFFFF)), (1.0, -0.09, hex(0xCFF7FF))] as [(CGFloat, CGFloat, CGColor)] {
+        c.saveGState()
+        c.translateBy(x: 512 + dx * 128, y: 500)
+        c.rotate(by: angle)
+        let p = rounded(CGRect(x: -w / 2, y: -h / 2, width: w, height: h), 46)
+        glass(c, p, tint: tint, tintAlpha: 0.20)
+        // コマ割り（ごく控えめ）。左右で割り方を変え、見開き全体で点対称に近い配置にする:
+        // 左ページ = 上に横長 1 コマ + 下に 2 コマ、右ページ = 上に大小 2 コマ + 下に横長 1 コマ。
+        let left = -w / 2 + 40, inner = w - 80, gap: CGFloat = 16
+        let top: CGFloat = 150, bottom: CGFloat = -150
+        c.setFillColor(rgb(1, 1, 1, 0.55))
+        if dx < 0 {
+            c.addPath(rounded(CGRect(x: left, y: 30, width: inner, height: top - 30), 18))
+            let half = (inner - gap) / 2
+            c.addPath(rounded(CGRect(x: left, y: bottom, width: half, height: 150), 18))
+            c.addPath(rounded(CGRect(x: left + half + gap, y: bottom, width: half, height: 150), 18))
+        } else {
+            let narrow = (inner - gap) * 0.4
+            c.addPath(rounded(CGRect(x: left, y: 0, width: narrow, height: top), 18))
+            c.addPath(rounded(CGRect(x: left + narrow + gap, y: 0, width: inner - narrow - gap, height: top), 18))
+            c.addPath(rounded(CGRect(x: left, y: bottom, width: inner, height: 120), 18))
+        }
+        c.fillPath()
+        c.restoreGState()
+    }
+}
+
 guard let context = CGContext(
     data: nil,
     width: side,
     height: side,
     bitsPerComponent: 8,
     bytesPerRow: 0,
-    space: colorSpace,
+    space: cs,
     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
 ) else {
     fatalError("Could not create icon drawing context")
 }
-
-func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> CGColor {
-    NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha).cgColor
-}
-
-func roundedRect(
-    _ rect: CGRect,
-    radius: CGFloat,
-    fill: CGColor,
-    stroke: CGColor? = nil,
-    lineWidth: CGFloat = 1,
-    in context: CGContext
-) {
-    let path = CGPath(
-        roundedRect: rect,
-        cornerWidth: radius,
-        cornerHeight: radius,
-        transform: nil
-    )
-    context.addPath(path)
-    context.setFillColor(fill)
-    if let stroke {
-        context.setStrokeColor(stroke)
-        context.setLineWidth(lineWidth)
-        context.drawPath(using: .fillStroke)
-    } else {
-        context.fillPath()
-    }
-}
-
-func drawText(
-    _ text: String,
-    at point: CGPoint,
-    size: CGFloat,
-    foreground: CGColor,
-    in context: CGContext
-) {
-    let font = CTFontCreateWithName("HelveticaNeue-CondensedBlack" as CFString, size, nil)
-    let attributes: [NSAttributedString.Key: Any] = [
-        NSAttributedString.Key(kCTFontAttributeName as String): font,
-        NSAttributedString.Key(kCTForegroundColorAttributeName as String): foreground,
-    ]
-    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
-    context.textPosition = point
-    CTLineDraw(line, context)
-}
-
-func starburst(center: CGPoint, inner: CGFloat, outer: CGFloat, points: Int, in context: CGContext) {
-    let path = CGMutablePath()
-    for index in 0..<(points * 2) {
-        let radius = index.isMultiple(of: 2) ? outer : inner
-        let angle = CGFloat(index) * .pi / CGFloat(points) - .pi / 2
-        let point = CGPoint(
-            x: center.x + cos(angle) * radius,
-            y: center.y + sin(angle) * radius
-        )
-        if index == 0 {
-            path.move(to: point)
-        } else {
-            path.addLine(to: point)
-        }
-    }
-    path.closeSubpath()
-    context.addPath(path)
-    context.setFillColor(color(1, 0.79, 0.28))
-    context.setStrokeColor(color(0.08, 0.16, 0.18))
-    context.setLineWidth(13)
-    context.drawPath(using: .fillStroke)
-}
-
-let backgroundColors = [color(0.055, 0.20, 0.23), color(0.10, 0.39, 0.40)] as CFArray
-let gradient = CGGradient(colorsSpace: colorSpace, colors: backgroundColors, locations: [0, 1])!
-context.drawLinearGradient(
-    gradient,
-    start: CGPoint(x: 0, y: side),
-    end: CGPoint(x: side, y: 0),
-    options: []
-)
-
-context.setFillColor(color(0.45, 0.85, 0.77, 0.25))
-for row in 0..<13 {
-    for column in 0..<8 {
-        let x = CGFloat(52 + column * 22)
-        let y = CGFloat(90 + row * 22)
-        context.fillEllipse(in: CGRect(x: x, y: y, width: 7, height: 7))
-    }
-}
-
-context.saveGState()
-context.translateBy(x: 512, y: 512)
-context.rotate(by: -0.075)
-
-roundedRect(
-    CGRect(x: -270, y: -385, width: 610, height: 760),
-    radius: 34,
-    fill: color(0.98, 0.78, 0.31),
-    stroke: color(0.06, 0.14, 0.16),
-    lineWidth: 18,
-    in: context
-)
-roundedRect(
-    CGRect(x: -320, y: -355, width: 610, height: 760),
-    radius: 34,
-    fill: color(0.92, 0.31, 0.24),
-    stroke: color(0.06, 0.14, 0.16),
-    lineWidth: 20,
-    in: context
-)
-
-context.setFillColor(color(0.06, 0.19, 0.21))
-context.fill(CGRect(x: -320, y: -355, width: 58, height: 760))
-
-roundedRect(
-    CGRect(x: -235, y: 246, width: 445, height: 95),
-    radius: 16,
-    fill: color(1, 0.91, 0.71),
-    in: context
-)
-drawText("COMIC", at: CGPoint(x: -204, y: 270), size: 67, foreground: color(0.07, 0.19, 0.21), in: context)
-
-roundedRect(
-    CGRect(x: -244, y: -82, width: 462, height: 293),
-    radius: 12,
-    fill: color(0.28, 0.65, 0.71),
-    stroke: color(0.06, 0.14, 0.16),
-    lineWidth: 13,
-    in: context
-)
-starburst(center: CGPoint(x: 1, y: 70), inner: 86, outer: 151, points: 13, in: context)
-
-let bolt = CGMutablePath()
-bolt.move(to: CGPoint(x: 20, y: 178))
-bolt.addLine(to: CGPoint(x: -61, y: 61))
-bolt.addLine(to: CGPoint(x: -13, y: 61))
-bolt.addLine(to: CGPoint(x: -41, y: -47))
-bolt.addLine(to: CGPoint(x: 75, y: 96))
-bolt.addLine(to: CGPoint(x: 18, y: 96))
-bolt.closeSubpath()
-context.addPath(bolt)
-context.setFillColor(color(0.92, 0.31, 0.24))
-context.setStrokeColor(color(0.06, 0.14, 0.16))
-context.setLineWidth(12)
-context.drawPath(using: .fillStroke)
-
-context.setFillColor(color(1, 0.94, 0.77))
-context.setStrokeColor(color(0.06, 0.14, 0.16))
-context.setLineWidth(8)
-context.fillEllipse(in: CGRect(x: 105, y: -47, width: 90, height: 66))
-context.strokeEllipse(in: CGRect(x: 105, y: -47, width: 90, height: 66))
-drawText("POW!", at: CGPoint(x: 116, y: -24), size: 20, foreground: color(0.06, 0.14, 0.16), in: context)
-
-roundedRect(
-    CGRect(x: -244, y: -298, width: 218, height: 174),
-    radius: 10,
-    fill: color(0.98, 0.78, 0.31),
-    stroke: color(0.06, 0.14, 0.16),
-    lineWidth: 12,
-    in: context
-)
-roundedRect(
-    CGRect(x: 2, y: -298, width: 216, height: 174),
-    radius: 10,
-    fill: color(0.86, 0.92, 0.83),
-    stroke: color(0.06, 0.14, 0.16),
-    lineWidth: 12,
-    in: context
-)
-context.setFillColor(color(0.06, 0.14, 0.16))
-context.fillEllipse(in: CGRect(x: -194, y: -224, width: 39, height: 39))
-context.fillEllipse(in: CGRect(x: -78, y: -224, width: 39, height: 39))
-context.fillEllipse(in: CGRect(x: 49, y: -224, width: 39, height: 39))
-context.fillEllipse(in: CGRect(x: 131, y: -224, width: 39, height: 39))
-drawText("ISSUE 01", at: CGPoint(x: -94, y: -341), size: 29, foreground: color(1, 0.91, 0.71), in: context)
-
-context.restoreGState()
+iconA(context)
 
 guard let image = context.makeImage() else {
     fatalError("Could not create icon image")
