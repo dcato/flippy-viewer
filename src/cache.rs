@@ -34,13 +34,20 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     }
 
     pub fn insert(&mut self, k: K, v: V) {
+        self.insert_keeping(k, v, |_| false);
+    }
+
+    /// 入れて、あふれたら `keep` が false のものから古い順に追い出す。
+    /// すべて `keep` なら、通常どおり最も古いものを追い出す（容量は必ず守る）。
+    pub fn insert_keeping(&mut self, k: K, v: V, keep: impl Fn(&K) -> bool) {
         if self.map.insert(k.clone(), v).is_some() {
             self.touch(&k);
             return;
         }
         self.order.push_back(k);
         while self.order.len() > self.cap {
-            if let Some(old) = self.order.pop_front() {
+            let victim = self.order.iter().position(|key| !keep(key)).unwrap_or(0);
+            if let Some(old) = self.order.remove(victim) {
                 self.map.remove(&old);
             }
         }
@@ -80,6 +87,32 @@ mod tests {
         assert!(c.peek(&2).is_none());
         assert!(c.peek(&1).is_some());
         assert!(c.peek(&3).is_some());
+        assert_eq!(c.len(), 2);
+    }
+
+    #[test]
+    fn insert_keeping_evicts_the_oldest_unkept_entry() {
+        let mut c = Lru::new(3);
+        c.insert(1, "a");
+        c.insert(2, "b");
+        c.insert(3, "c");
+        // 1 と 3 は残したい → 残したくないものの中で最も古い 2 が追い出される
+        c.insert_keeping(4, "d", |k| *k == 1 || *k == 3);
+        assert!(c.peek(&2).is_none());
+        assert!(c.peek(&1).is_some() && c.peek(&3).is_some() && c.peek(&4).is_some());
+        // 入れたもの自身も追い出しの候補になる（残したいものが優先される）
+        c.insert_keeping(5, "e", |k| *k != 5);
+        assert!(c.peek(&5).is_none());
+        assert_eq!(c.len(), 3);
+    }
+
+    #[test]
+    fn insert_keeping_still_respects_capacity() {
+        let mut c = Lru::new(2);
+        c.insert(1, "a");
+        c.insert(2, "b");
+        c.insert_keeping(3, "c", |_| true); // すべて残したくても、最も古い 1 を追い出す
+        assert!(c.peek(&1).is_none());
         assert_eq!(c.len(), 2);
     }
 

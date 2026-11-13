@@ -822,12 +822,17 @@ impl Book {
                         TextureOptions::LINEAR,
                     );
                     self.errors.remove(&done.job.page);
-                    self.textures.insert(
+                    // あふれたときは、先読みの範囲外のページから追い出す。先読みの計画はページが
+                    // 変わったときにしか出し直さないので、範囲内のページを追い出すと、次に移動するまで
+                    // 読み直されず、めくった瞬間に表示できなくなる。
+                    let current = self.page;
+                    self.textures.insert_keeping(
                         done.job.page,
                         PageTex {
                             tex,
                             target: done.job.target,
                         },
+                        |&page| in_prefetch_window(current, page),
                     );
                 }
                 Err(e) => {
@@ -1097,6 +1102,13 @@ impl Book {
     }
 }
 
+/// `page` が、`current` を表示しているときの先読みの範囲（[`PREFETCH`]）に入っているか。
+fn in_prefetch_window(current: usize, page: usize) -> bool {
+    PREFETCH
+        .iter()
+        .any(|&d| current.checked_add_signed(d) == Some(page))
+}
+
 /// 見開き表示で (page, page + 1) を表示中に、2 ページではなく 1 ページだけ送るべきか。
 ///
 /// 表示中の 2 ページが見開きならそのまま。そうでなく、送る方向の境目をまたぐ 2 ページ
@@ -1297,10 +1309,13 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 }
 
 #[cfg(test)]
+mod ui_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
-        Pos2, Rect, Vec2, clip_polygon_to_rect, page_step, parse_page_number, realign_spread,
-        spread_fits,
+        Pos2, Rect, Vec2, clip_polygon_to_rect, in_prefetch_window, page_step, parse_page_number,
+        realign_spread, spread_fits,
     };
 
     fn square(center: Pos2, half: f32) -> Vec<Pos2> {
@@ -1360,6 +1375,17 @@ mod tests {
         assert_eq!(page_step(true, false), 2);
         assert_eq!(page_step(true, true), 1);
         assert_eq!(page_step(false, false), 1);
+    }
+
+    #[test]
+    fn prefetch_window_follows_the_prefetch_order() {
+        // PREFETCH = [0, 1, 2, -1, 3]
+        assert!((4..=8).all(|p| in_prefetch_window(5, p)));
+        assert!(!in_prefetch_window(5, 3));
+        assert!(!in_prefetch_window(5, 9));
+        // 先頭では前のページは無い（負にならない）
+        assert!(in_prefetch_window(0, 0) && in_prefetch_window(0, 3));
+        assert!(!in_prefetch_window(0, usize::MAX));
     }
 
     #[test]

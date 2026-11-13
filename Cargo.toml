@@ -46,6 +46,10 @@ log = "0.4"
 env_logger = "0.11"
 macos-open-documents = { path = "crates/macos-open-documents" }
 
+[dev-dependencies]
+# ウィンドウを出さずに Viewer を動かすテスト（src/app/ui_tests.rs）
+egui_kittest = "0.37"
+
 [lints.rust]
 unsafe_code = "forbid"
 

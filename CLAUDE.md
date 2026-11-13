@@ -76,6 +76,9 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 - **ウィンドウサイズが変わったら 150ms のデバウンス後に `generation` を進めて作り直す。**
   新しいサイズのテクスチャが届くまでは、古いテクスチャを拡縮して表示し続ける（画面を空白にしない）。
 - テクスチャの保持数は**ウィンドウごとに** `TEXTURE_CACHE = 8`。メモリが厳しい場合はこれを減らす。
+  あふれたときは**先読みの範囲外のページから**古い順に追い出す（`Lru::insert_keeping`）。先読みの計画は
+  ページが変わったときにしか出し直さないので、範囲内のページを追い出すと次に移動するまで読み直されない。
+  そのため `TEXTURE_CACHE` は `PREFETCH` の長さより大きくしておく。
 - ルーペ（L / 右クリック）は、ON の間だけ表示中のページを `LOUPE_ZOOM` 倍の解像度で別にデコードし
   （`Job::loupe`、保持は `LOUPE_TEXTURES = 2` 枚）、OFF にすると解放する。届くまでは通常のテクスチャを拡大して出す。
 - ワーカーや読み込みスレッドからの再描画要求は `request_repaint_of(viewport_id)` で、そのウィンドウだけに送る。
@@ -130,9 +133,16 @@ cargo test
 cargo fmt
 # 手元の画像フォルダで、デコード時間と壊れたファイルで落ちないことを確認する
 COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture
+# 実際の 2 冊（samples/）で、ウィンドウを出さずに見開きのページ送りを確かめる（UI テスト）
+cargo test --release ui_tests::samples_ -- --ignored
 # 見開き判定のスコアを隣り合うページの組ごとに表示する（しきい値の調整用。COMIC_VIEWER_RTL=0 で左綴じ）
 COMIC_VIEWER_SPREAD=<本> COMIC_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
 ```
+
+UI の操作の流れは `src/app/ui_tests.rs`（`egui_kittest`）で、ウィンドウを出さずにテストする。
+キーを送り、表示中のページや左右の並びを `Viewer` の内部状態から確かめる。ページはワーカーで
+デコードされるので、操作のたびに必要なページが届くまでフレームを回して待つ（`settle`）。
+画面のピクセルは見ない（見た目の確認は下の `verify-app` で行う）。
 
 実際に起動しての動作確認（キー送信・ウィンドウタイトル・スクリーンショット）は、プロジェクトのスキル
 `verify-app`（[.claude/skills/verify-app/SKILL.md](.claude/skills/verify-app/SKILL.md)）で行う。macOS のみ。
