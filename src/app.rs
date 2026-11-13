@@ -19,6 +19,7 @@ use crate::cache::Lru;
 use crate::loader::{Job, Loader};
 use crate::macos_open_files::DockOpenFiles;
 use crate::source::{self, PageSource};
+use crate::spread::{self, EdgeProfile};
 
 /// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。ウィンドウごと。メモリと相談して調整。
 const TEXTURE_CACHE: usize = 8;
@@ -163,6 +164,8 @@ struct Book {
     loupe_textures: Lru<usize, PageTex>,
     title_sent_for: Option<(usize, Option<usize>, bool, bool)>,
     spread_mode: bool,
+    /// 見開きの判定用の、ページの端のプロファイル。小さい（1 ページ数 KB）ので本を閉じるまで持つ。
+    edges: HashMap<usize, EdgeProfile>,
 }
 
 struct PageTex {
@@ -460,6 +463,7 @@ impl Viewer {
                     loupe_textures: Lru::new(LOUPE_TEXTURES),
                     title_sent_for: None,
                     spread_mode: self.settings.spread_mode,
+                    edges: HashMap::new(),
                 });
             }
             Err(error) => {
@@ -559,14 +563,16 @@ impl Viewer {
 
         if let Some(book) = &mut self.book {
             let n = book.source.len();
-            let spread_visible = book
-                .spread_pair(rect, ui.ctx().pixels_per_point())
-                .is_some();
-            let step = page_step(spread_visible, shift_next || shift_prev);
-            if next && book.page + step < n {
-                book.page += step;
+            let ppp = ui.ctx().pixels_per_point();
+            let rtl = self.settings.rtl;
+            if next {
+                let step = book.nav_step(true, shift_next, rect, ppp, rtl);
+                if book.page + step < n {
+                    book.page += step;
+                }
             }
             if prev && book.page > 0 {
+                let step = book.nav_step(false, shift_prev, rect, ppp, rtl);
                 book.page = book.page.saturating_sub(step);
             }
             if first {
@@ -619,10 +625,12 @@ impl Viewer {
                             let left_half = pos.x < rect.center().x;
                             let forward = left_half == rtl;
                             let n = book.source.len();
-                            let step = page_step(
-                                book.spread_pair(rect, ui.ctx().pixels_per_point())
-                                    .is_some(),
+                            let step = book.nav_step(
+                                forward,
                                 false,
+                                rect,
+                                ui.ctx().pixels_per_point(),
+                                rtl,
                             );
                             if forward && book.page + step < n {
                                 book.page += step;
@@ -776,7 +784,13 @@ impl Book {
         let ppp = ui.ctx().pixels_per_point();
 
         // ---- 1. ワーカーの結果を取り込む（GPU へのアップロードは egui がフレーム末に行う）
-        while let Some(done) = self.loader.try_recv() {
+        while let Some(mut done) = self.loader.try_recv() {
+            // 端のプロファイルは元画像だけで決まるので、古いサイズ向けの結果からも取っておく。
+            if let Ok(img) = &mut done.result
+                && let Some(edges) = img.edges.take()
+            {
+                self.edges.entry(done.job.page).or_insert(edges);
+            }
             if done.job.generation != self.generation {
                 continue; // 古いサイズ向けの結果は捨てる
             }
@@ -1052,6 +1066,50 @@ impl Book {
         let second_size = second.tex.size_vec2() / ppp;
         spread_fits(rect, first_size, second_size).then_some((self.page, self.page + 1))
     }
+
+    /// ページ送りの量。見開きで表示中なら通常は 2 ページだが、送った先で見開きの絵が
+    /// 2 回に分かれてしまう場合は 1 ページだけ送って組み合わせをずらす（[`realign_spread`]）。
+    fn nav_step(&self, forward: bool, shifted: bool, rect: Rect, ppp: f32, rtl: bool) -> usize {
+        let spread_visible = self.spread_pair(rect, ppp).is_some();
+        let realign = spread_visible
+            && !shifted
+            && realign_spread(self.page, forward, |first, second| {
+                self.is_joined(first, second, rtl)
+            });
+        if realign {
+            log::debug!(
+                "realigning the spread at page {} ({})",
+                self.page + 1,
+                if forward { "forward" } else { "backward" }
+            );
+        }
+        page_step(spread_visible, shifted || realign)
+    }
+
+    /// `first` と次のページ `second` が見開きの絵の左右か。端のプロファイルが無いページ
+    /// （まだデコードしていない、存在しない、読み込みに失敗した）は「つながっていない」とする。
+    fn is_joined(&self, first: usize, second: usize, rtl: bool) -> bool {
+        let (Some(a), Some(b)) = (self.edges.get(&first), self.edges.get(&second)) else {
+            return false;
+        };
+        log::debug!("checking pages {}-{} for a spread", first + 1, second + 1);
+        spread::is_joined(a, b, rtl)
+    }
+}
+
+/// 見開き表示で (page, page + 1) を表示中に、2 ページではなく 1 ページだけ送るべきか。
+///
+/// 表示中の 2 ページが見開きならそのまま。そうでなく、送る方向の境目をまたぐ 2 ページ
+/// （進むなら page + 1 と page + 2、戻るなら page - 1 と page）が見開きならずらす。
+fn realign_spread(page: usize, forward: bool, joined: impl Fn(usize, usize) -> bool) -> bool {
+    if joined(page, page + 1) {
+        return false;
+    }
+    if forward {
+        joined(page + 1, page + 2)
+    } else {
+        page > 0 && joined(page - 1, page)
+    }
 }
 
 /// ルーペを描く。`pages` は (テクスチャ, 通常表示での表示先の矩形)。
@@ -1241,7 +1299,8 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 #[cfg(test)]
 mod tests {
     use super::{
-        Pos2, Rect, Vec2, clip_polygon_to_rect, page_step, parse_page_number, spread_fits,
+        Pos2, Rect, Vec2, clip_polygon_to_rect, page_step, parse_page_number, realign_spread,
+        spread_fits,
     };
 
     fn square(center: Pos2, half: f32) -> Vec<Pos2> {
@@ -1301,5 +1360,25 @@ mod tests {
         assert_eq!(page_step(true, false), 2);
         assert_eq!(page_step(true, true), 1);
         assert_eq!(page_step(false, false), 1);
+    }
+
+    #[test]
+    fn spread_is_realigned_only_when_the_next_pair_is_a_spread() {
+        // 見開きは (3, 4) だけ。
+        let joined = |a: usize, b: usize| (a, b) == (3, 4);
+        // (2, 3) を表示中: 進むと見開きが割れるので 1 ページだけ進む。戻るのは通常どおり。
+        assert!(realign_spread(2, true, joined));
+        assert!(!realign_spread(2, false, joined));
+        // (4, 5) を表示中: 戻ると見開きが割れるので 1 ページだけ戻る。
+        assert!(realign_spread(4, false, joined));
+        assert!(!realign_spread(4, true, joined));
+        // (3, 4) を表示中: 見開きを表示しているので、どちらにもずらさない。
+        assert!(!realign_spread(3, true, joined));
+        assert!(!realign_spread(3, false, joined));
+        // 表示中のペアも見開きと判定された場合は、表示中のものを優先する。
+        let both = |a: usize, b: usize| a + 1 == b && a >= 3;
+        assert!(!realign_spread(3, true, both));
+        // 先頭ページでは戻る方向を判定しない。
+        assert!(!realign_spread(0, false, |_, _| true));
     }
 }

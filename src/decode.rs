@@ -5,14 +5,18 @@ use std::sync::Once;
 use anyhow::{Context as _, Result};
 use fast_image_resize as fir;
 
+use crate::spread::EdgeProfile;
+
 /// GPU へ送る直前の、縮小済み RGBA8 画像。
 pub struct Decoded {
     /// [幅, 高さ]（ピクセル）
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
-    /// 元画像のサイズ。見開き判定やズーム時の再生成に使う。
+    /// 元画像のサイズ。ズーム時の再生成などに使う。
     #[allow(dead_code)]
     pub source_size: [u32; 2],
+    /// 見開きの判定に使う、元画像の左右の端のプロファイル（作れなければ None）。
+    pub edges: Option<EdgeProfile>,
 }
 
 /// `image` に標準では入っていない形式のデコーダを登録する（最初の 1 回だけ）。
@@ -96,6 +100,8 @@ pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
     let rgba = decode_rgba8(bytes)?;
     let (w, h) = rgba.dimensions();
     let source_size = [w, h];
+    // 縮小前の画像から作る（縮小後だとウィンドウサイズで結果が変わり、端もぼやける）。
+    let edges = EdgeProfile::from_rgba(w, h, rgba.as_raw());
 
     let scale = (max[0] as f64 / w as f64)
         .min(max[1] as f64 / h as f64)
@@ -106,6 +112,7 @@ pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
             size: [w as usize, h as usize],
             rgba: rgba.into_raw(),
             source_size,
+            edges,
         });
     }
 
@@ -127,6 +134,7 @@ pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
         size: [dw as usize, dh as usize],
         rgba: dst.into_vec(),
         source_size,
+        edges,
     })
 }
 

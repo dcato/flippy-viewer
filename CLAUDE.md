@@ -54,6 +54,7 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 | `src/loader.rs` | デコードワーカー群、優先度付きキュー（丸ごと差し替え方式） |
 | `src/decode.rs` | デコード + 表示サイズへの縮小 |
 | `src/source.rs` | フォルダ / zip・cbz からページ一覧とバイト列を供給 |
+| `src/spread.rs` | 見開きの判定（ページの左右の端の輝度プロファイルを比べる）。プロファイルはデコード時にワーカーで作る |
 | `src/cache.rs` | 小容量 LRU（依存なし） |
 | `src/natsort.rs` | ファイル名の自然順比較（依存なし） |
 | `src/macos_open_files.rs` | Finder / Dock から開かれたファイルを UI スレッドへ渡す（`App::logic` で取り込む） |
@@ -67,6 +68,11 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
   4000×6000 の画像は RGBA で約 96MB あるが、縮小すれば十数 MB になる。
 - **先読みは `PREFETCH = [0, 1, 2, -1, 3]` の優先順**（現在のページ → 次 → 次の次 → 前 → …）。
   ページ移動のたびにキューを丸ごと差し替え、古い要求は捨てる。
+- 見開きの自動調整: 見開き表示中、送る方向の境目をまたぐ 2 ページがつながっていれば 1 ページだけ送る
+  （`app::realign_spread`）。誤判定しても組み合わせがずれるだけで済むよう、判定は「つながっていない」に倒す。
+  端のプロファイルは縮小前の画像からワーカーで作り、`Book::edges` に本を閉じるまで持つ（1 ページ約 2KB）。
+  判定方式・テスト用の本・既知の限界は [docs/spread-detection.md](docs/spread-detection.md)。
+  しきい値を変えたら、そこにある 2 冊で `spread_samples` を流し、検出数と誤判定がないことを確認して表を更新する。
 - **ウィンドウサイズが変わったら 150ms のデバウンス後に `generation` を進めて作り直す。**
   新しいサイズのテクスチャが届くまでは、古いテクスチャを拡縮して表示し続ける（画面を空白にしない）。
 - テクスチャの保持数は**ウィンドウごとに** `TEXTURE_CACHE = 8`。メモリが厳しい場合はこれを減らす。
@@ -124,6 +130,8 @@ cargo test
 cargo fmt
 # 手元の画像フォルダで、デコード時間と壊れたファイルで落ちないことを確認する
 COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture
+# 見開き判定のスコアを隣り合うページの組ごとに表示する（しきい値の調整用。COMIC_VIEWER_RTL=0 で左綴じ）
+COMIC_VIEWER_SPREAD=<本> COMIC_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
 ```
 
 ## ロードマップ（優先順。上から順に、頼まれたものだけ実装する）

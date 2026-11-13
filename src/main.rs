@@ -10,6 +10,7 @@ mod loader;
 mod macos_open_files;
 mod natsort;
 mod source;
+mod spread;
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(
