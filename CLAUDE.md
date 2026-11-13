@@ -134,6 +134,9 @@ COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --no
 COMIC_VIEWER_SPREAD=<本> COMIC_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
 ```
 
+実際に起動しての動作確認（キー送信・ウィンドウタイトル・スクリーンショット）は、プロジェクトのスキル
+`verify-app`（[.claude/skills/verify-app/SKILL.md](.claude/skills/verify-app/SKILL.md)）で行う。macOS のみ。
+
 ## ロードマップ（優先順。上から順に、頼まれたものだけ実装する）
 
 1. ビルドを通し、実際の画像で性能を測る（上の「最初にやること」）
