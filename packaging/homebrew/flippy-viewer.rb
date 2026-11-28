@@ -15,17 +15,17 @@ cask "flippy-viewer" do
   end
 
   depends_on arch: :arm64
+  depends_on :macos
 
   app "Flippy Viewer.app"
 
   # Developer ID の署名と公証をしていない（ad-hoc 署名のみ）ので、ダウンロード時に付く quarantine 属性を外す。
   # これが無いと Gatekeeper に「開けません」と止められる。
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Flippy Viewer.app"]
+  # Homebrew 7 で `postflight do ... end` は非推奨になったので、宣言的な postflight_steps を使う。
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args: ["-dr", "com.apple.quarantine", "{{appdir}}/Flippy Viewer.app"]
   end
 
-  zap trash: [
-    "~/Library/Saved Application State/com.cato.flippy-viewer.savedState",
-  ]
+  zap trash: "~/Library/Saved Application State/com.cato.flippy-viewer.savedState"
 end
