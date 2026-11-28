@@ -154,7 +154,8 @@ UI の操作の流れは `src/app/ui_tests.rs`（`egui_kittest`）で、ウィ�
 3. ズーム・パン（ズーム中は今のテクスチャを拡大表示し、操作が止まったらその倍率で縮小し直したものに差し替える）
 4. zip 内の Shift_JIS ファイル名への対応（`name_raw()` + `encoding_rs` で判定）
 5. ファイルを開くダイアログ（`rfd`）、最近開いたファイル、ページ位置の記憶（`eframe` の persistence 機能）
-6. Windows でのビルド確認と配布（MSVC ツールチェイン）、macOS の .app 化（`cargo-bundle` など）
+6. Windows でのビルド確認と配布（MSVC ツールチェイン）。macOS は .app 化と Homebrew（自前の tap
+   `dcato/homebrew-tap`）での配布まで対応済み。リリースは `scripts/release.sh`（ad-hoc 署名のみで、公証はしない）
 7. ~~AVIF / JPEG XL への対応~~（対応済み）
 
 ## コーディング規約

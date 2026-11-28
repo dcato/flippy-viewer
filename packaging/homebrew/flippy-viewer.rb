@@ -1,15 +1,13 @@
-# Homebrew Cask の雛形。自分の tap（GitHub の <user>/homebrew-tap）の Casks/ に置いて使う。
-# <user> と sha256 は、GitHub Release に zip を置いてから埋める:
-#   ditto -c -k --keepParent "target/release/bundle/osx/Flippy Viewer.app" flippy-viewer-<version>-arm64.zip
-#   shasum -a 256 flippy-viewer-<version>-arm64.zip
+# Homebrew Cask。scripts/release.sh が version と sha256 を書き換えて tap（dcato/homebrew-tap）に置く。
+# ここを直接編集した場合も、次のリリースで tap に反映される。
 cask "flippy-viewer" do
   version "0.1.0"
-  sha256 "REPLACE_WITH_SHA256"
+  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
-  url "https://github.com/<user>/flippy-viewer/releases/download/v#{version}/flippy-viewer-#{version}-arm64.zip"
+  url "https://github.com/dcato/flippy-viewer/releases/download/v#{version}/flippy-viewer-#{version}-arm64.zip"
   name "Flippy Viewer"
   desc "Minimal comic and image viewer with instant page turns"
-  homepage "https://github.com/<user>/flippy-viewer"
+  homepage "https://github.com/dcato/flippy-viewer"
 
   livecheck do
     url :url
@@ -20,11 +18,12 @@ cask "flippy-viewer" do
 
   app "Flippy Viewer.app"
 
-  # 未署名で配るときだけ有効にする（署名・公証済みなら不要）
-  # postflight do
-  #   system_command "/usr/bin/xattr",
-  #                  args: ["-dr", "com.apple.quarantine", "#{appdir}/Flippy Viewer.app"]
-  # end
+  # Developer ID の署名と公証をしていない（ad-hoc 署名のみ）ので、ダウンロード時に付く quarantine 属性を外す。
+  # これが無いと Gatekeeper に「開けません」と止められる。
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Flippy Viewer.app"]
+  end
 
   zap trash: [
     "~/Library/Saved Application State/com.cato.flippy-viewer.savedState",

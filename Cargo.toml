@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.98"   # avif-decode 3 の MSRV（egui 0.37 は 1.95）
 description = "Fast, minimal comic / image viewer for macOS and Windows (egui)"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/dcato/flippy-viewer"
 publish = false
 
 [package.metadata.bundle]
