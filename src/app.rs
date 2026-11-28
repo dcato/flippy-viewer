@@ -31,7 +31,7 @@ const LOUPE_ZOOM: f32 = 2.0;
 const LOUPE_TEXTURES: usize = 2;
 /// ウィンドウサイズ変更が落ち着くまで待つ時間（秒）。
 const RESIZE_DEBOUNCE: f64 = 0.15;
-const APP_TITLE: &str = "Comic Viewer";
+const APP_TITLE: &str = "Flippy Viewer";
 const DEFAULT_WINDOW_SIZE: Vec2 = Vec2::new(1000.0, 1400.0);
 /// 新しいウィンドウを前のウィンドウから少しずらして出す量（論理 pt）。
 const CASCADE_OFFSET: f32 = 28.0;
@@ -59,7 +59,7 @@ pub fn window_builder() -> ViewportBuilder {
 fn app_icon() -> Option<Arc<egui::IconData>> {
     static ICON: OnceLock<Option<Arc<egui::IconData>>> = OnceLock::new();
     ICON.get_or_init(|| {
-        eframe::icon_data::from_png_bytes(include_bytes!("../assets/comic-viewer.png"))
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/flippy-viewer.png"))
             .map(Arc::new)
             .inspect_err(|error| log::warn!("failed to load the app icon: {error}"))
             .ok()

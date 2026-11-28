@@ -83,7 +83,7 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
   （`Job::loupe`、保持は `LOUPE_TEXTURES = 2` 枚）、OFF にすると解放する。届くまでは通常のテクスチャを拡大して出す。
 - ワーカーや読み込みスレッドからの再描画要求は `request_repaint_of(viewport_id)` で、そのウィンドウだけに送る。
 - `[profile.dev.package."*"] opt-level = 3` は消さない（debug ビルドでもデコードの速度を実用レベルに保つため）。
-- 性能の評価は必ず `--release` で行う。デコード時間は `RUST_LOG=comic_viewer=debug` で確認できる。
+- 性能の評価は必ず `--release` で行う。デコード時間は `RUST_LOG=flippy_viewer=debug` で確認できる。
 
 ### 安定性に関する設計ルール
 
@@ -127,16 +127,16 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 ```sh
 cargo run -- <path>                    # デバッグ実行
 cargo run --release -- <path>          # 性能確認はこちらで
-RUST_LOG=comic_viewer=debug cargo run --release -- <path>   # デコード時間をログに出す
+RUST_LOG=flippy_viewer=debug cargo run --release -- <path>   # デコード時間をログに出す
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo fmt
 # 手元の画像フォルダで、デコード時間と壊れたファイルで落ちないことを確認する
-COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture
+FLIPPY_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture
 # 実際の 2 冊（samples/）で、ウィンドウを出さずに見開きのページ送りを確かめる（UI テスト）
 cargo test --release ui_tests::samples_ -- --ignored
-# 見開き判定のスコアを隣り合うページの組ごとに表示する（しきい値の調整用。COMIC_VIEWER_RTL=0 で左綴じ）
-COMIC_VIEWER_SPREAD=<本> COMIC_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
+# 見開き判定のスコアを隣り合うページの組ごとに表示する（しきい値の調整用。FLIPPY_VIEWER_RTL=0 で左綴じ）
+FLIPPY_VIEWER_SPREAD=<本> FLIPPY_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
 ```
 
 UI の操作の流れは `src/app/ui_tests.rs`（`egui_kittest`）で、ウィンドウを出さずにテストする。

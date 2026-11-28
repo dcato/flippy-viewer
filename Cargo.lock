@@ -786,28 +786,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "comic-viewer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "avif-decode",
- "avif-parse",
- "eframe",
- "egui",
- "egui_kittest",
- "env_logger",
- "fast_image_resize",
- "image",
- "jxl",
- "jxl-image-rs-integration",
- "log",
- "macos-open-documents",
- "tempfile",
- "unrar",
- "zip",
-]
-
-[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1308,6 +1286,28 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "flippy-viewer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "avif-decode",
+ "avif-parse",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "env_logger",
+ "fast_image_resize",
+ "image",
+ "jxl",
+ "jxl-image-rs-integration",
+ "log",
+ "macos-open-documents",
+ "tempfile",
+ "unrar",
+ "zip",
 ]
 
 [[package]]

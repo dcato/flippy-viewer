@@ -1,4 +1,4 @@
-# Comic Viewer
+# Flippy Viewer
 
 大きな画像のページ切り替え速度と安定性を最優先にした、macOS / Windows 向けの最小構成コミックビューア（Rust + egui）。
 
@@ -17,7 +17,7 @@ cargo run -- ~/Comics/some-book.cbr   # フォルダ・画像・zip/cbz/rar/cbr 
 cargo install cargo-bundle --version 0.11.0 --locked
 swift assets/generate-icon.swift
 PATH="$HOME/.cargo/bin:$PATH" cargo bundle --release --format osx
-open "target/release/bundle/osx/Comic Viewer.app"
+open "target/release/bundle/osx/Flippy Viewer.app"
 ```
 
 生成物は未署名です。Gatekeeper の警告が出る場合、ローカルで試すときは Finder でアプリを Control クリックして「開く」を選んでください。配布する場合は Developer ID 署名と notarization が別途必要です。第三者ライセンス通知はアプリ内の `Contents/Resources/THIRD_PARTY_NOTICES.md` に含まれます。

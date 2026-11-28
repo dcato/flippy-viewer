@@ -1,5 +1,5 @@
 #!/bin/bash
-# Comic Viewer を実際に起動して外から操作する（macOS 専用）。
+# Flippy Viewer を実際に起動して外から操作する（macOS 専用）。
 #
 #   drive.sh start <本のパス>   release ビルドして起動し、本が開くまで待つ（デバッグログ付き）
 #   drive.sh title              ウィンドウのタイトル（表示中のページ番号を含む）を表示する
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-STATE="${CV_STATE:-${TMPDIR:-/tmp}/comic-viewer-verify}"
+STATE="${CV_STATE:-${TMPDIR:-/tmp}/flippy-viewer-verify}"
 WAIT="${CV_WAIT:-1.5}"
 mkdir -p "$STATE"
 
@@ -99,7 +99,7 @@ case "$cmd" in
             exit 1
         fi
         (cd "$ROOT" && cargo build --release 2>&1 | tail -1)
-        RUST_LOG=comic_viewer=debug "$ROOT/target/release/comic-viewer" "$book" >"$STATE/app.log" 2>&1 &
+        RUST_LOG=flippy_viewer=debug "$ROOT/target/release/flippy-viewer" "$book" >"$STATE/app.log" 2>&1 &
         echo $! >"$STATE/pid"
         p="$(cat "$STATE/pid")"
         for _ in $(seq 1 40); do

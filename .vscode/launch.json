@@ -4,34 +4,34 @@
     {
       "type": "lldb",
       "request": "launch",
-      "name": "Debug: comic-viewer",
+      "name": "Debug: flippy-viewer",
       "cargo": {
-        "args": ["build", "--bin=comic-viewer"],
-        "filter": { "name": "comic-viewer", "kind": "bin" }
+        "args": ["build", "--bin=flippy-viewer"],
+        "filter": { "name": "flippy-viewer", "kind": "bin" }
       },
       "args": ["${input:openPath}"],
       "cwd": "${workspaceFolder}",
-      "env": { "RUST_LOG": "comic_viewer=debug", "RUST_BACKTRACE": "1" }
+      "env": { "RUST_LOG": "flippy_viewer=debug", "RUST_BACKTRACE": "1" }
     },
     {
       "type": "lldb",
       "request": "launch",
-      "name": "Release: comic-viewer",
+      "name": "Release: flippy-viewer",
       "cargo": {
-        "args": ["build", "--release", "--bin=comic-viewer"],
-        "filter": { "name": "comic-viewer", "kind": "bin" }
+        "args": ["build", "--release", "--bin=flippy-viewer"],
+        "filter": { "name": "flippy-viewer", "kind": "bin" }
       },
       "args": ["${input:openPath}"],
       "cwd": "${workspaceFolder}",
-      "env": { "RUST_LOG": "comic_viewer=debug" }
+      "env": { "RUST_LOG": "flippy_viewer=debug" }
     },
     {
       "type": "lldb",
       "request": "launch",
       "name": "Debug: unit tests",
       "cargo": {
-        "args": ["test", "--no-run", "--bin=comic-viewer"],
-        "filter": { "name": "comic-viewer", "kind": "bin" }
+        "args": ["test", "--no-run", "--bin=flippy-viewer"],
+        "filter": { "name": "flippy-viewer", "kind": "bin" }
       },
       "cwd": "${workspaceFolder}"
     }

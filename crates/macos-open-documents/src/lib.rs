@@ -69,7 +69,7 @@ mod macos {
         // - `OpenDocumentsHandler` は `Drop` を実装していない。
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "ComicViewerOpenDocumentsHandler"]
+        #[name = "FlippyViewerOpenDocumentsHandler"]
         #[ivars = Ivars]
         pub struct OpenDocumentsHandler;
 

@@ -2,7 +2,7 @@
 members = ["crates/macos-open-documents"]
 
 [package]
-name = "comic-viewer"
+name = "flippy-viewer"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"   # avif-decode 3 の MSRV（egui 0.37 は 1.95）
@@ -11,10 +11,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [package.metadata.bundle]
-name = "Comic Viewer"
-identifier = "com.cato.comic-viewer"
+name = "Flippy Viewer"
+identifier = "com.cato.flippy-viewer"
 short_description = "Minimal comic and image viewer"
-icon = ["assets/comic-viewer.icns"]
+icon = ["assets/flippy-viewer.icns"]
 resources = ["THIRD_PARTY_NOTICES.md"]
 osx_info_plist_exts = ["assets/document-types.plist"]
 

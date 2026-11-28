@@ -160,11 +160,11 @@ mod tests {
 
     /// 手元のサンプル画像で、デコード時間と「落ちない」ことを確認する（通常の `cargo test` では動かない）。
     ///
-    /// `COMIC_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture`
+    /// `FLIPPY_VIEWER_SAMPLES=<dir> cargo test --release decode_samples -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn decode_samples() {
-        let Some(dir) = std::env::var_os("COMIC_VIEWER_SAMPLES") else {
+        let Some(dir) = std::env::var_os("FLIPPY_VIEWER_SAMPLES") else {
             return;
         };
         let mut files = Vec::new();
@@ -179,9 +179,9 @@ mod tests {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let outcome = match result {
                 Ok(Ok(d)) => {
-                    // COMIC_VIEWER_SAMPLES_OUT を指定すると、目視確認用に PNG で書き出す。
+                    // FLIPPY_VIEWER_SAMPLES_OUT を指定すると、目視確認用に PNG で書き出す。
                     if let (Some(out), Some(name)) = (
-                        std::env::var_os("COMIC_VIEWER_SAMPLES_OUT"),
+                        std::env::var_os("FLIPPY_VIEWER_SAMPLES_OUT"),
                         path.file_name(),
                     ) && let Some(img) =
                         image::RgbaImage::from_raw(d.size[0] as u32, d.size[1] as u32, d.rgba)

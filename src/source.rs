@@ -263,7 +263,7 @@ impl RarSource {
             .map(|(_, _, unpacked_size)| *unpacked_size)
             .collect();
         let temp_dir = tempfile::Builder::new()
-            .prefix("comic-viewer-rar-")
+            .prefix("flippy-viewer-rar-")
             .tempdir()
             .context("RAR 用の一時フォルダを作れません")?;
         let cache_dir = temp_dir.path().to_path_buf();

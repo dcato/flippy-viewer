@@ -1,12 +1,12 @@
 // アプリアイコンを生成する: リキッドグラス風の「見開きのガラス」。
 // リポジトリのルートで実行する: swift assets/generate-icon.swift [出力 PNG]
-// assets/comic-viewer.png（1024px）と assets/comic-viewer.icns を書き出す。
+// assets/flippy-viewer.png（1024px）と assets/flippy-viewer.icns を書き出す。
 import AppKit
 import CoreGraphics
 import Foundation
 
 let side = 1024
-let output = CommandLine.arguments.dropFirst().first ?? "assets/comic-viewer.png"
+let output = CommandLine.arguments.dropFirst().first ?? "assets/flippy-viewer.png"
 let cs = CGColorSpace(name: CGColorSpace.sRGB)!
 
 func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
@@ -160,7 +160,7 @@ func run(_ executable: String, _ arguments: [String]) throws {
     }
 }
 
-let iconsetPath = "assets/comic-viewer.iconset"
+let iconsetPath = "assets/flippy-viewer.iconset"
 let iconsetURL = URL(fileURLWithPath: iconsetPath, isDirectory: true)
 try FileManager.default.createDirectory(at: iconsetURL, withIntermediateDirectories: true)
 
@@ -184,7 +184,7 @@ for (size, filename) in iconSizes {
     ])
 }
 
-let icnsPath = "assets/comic-viewer.icns"
+let icnsPath = "assets/flippy-viewer.icns"
 try run("/usr/bin/iconutil", ["-c", "icns", iconsetPath, "-o", icnsPath])
 try FileManager.default.removeItem(at: iconsetURL)
 print("Wrote \(output) and \(icnsPath)")

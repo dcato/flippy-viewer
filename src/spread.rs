@@ -311,15 +311,15 @@ mod tests {
     /// 手元の本で、隣り合うページの組ごとの判定とスコアを表示する（通常の `cargo test` では動かない）。
     /// しきい値の調整に使う。
     ///
-    /// `COMIC_VIEWER_SPREAD=<本> COMIC_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture`
-    /// （`COMIC_VIEWER_RTL=0` で左綴じとして判定する。既定は右綴じ）
+    /// `FLIPPY_VIEWER_SPREAD=<本> FLIPPY_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture`
+    /// （`FLIPPY_VIEWER_RTL=0` で左綴じとして判定する。既定は右綴じ）
     #[test]
     #[ignore]
     fn spread_samples() {
-        let Some(path) = std::env::var_os("COMIC_VIEWER_SPREAD") else {
+        let Some(path) = std::env::var_os("FLIPPY_VIEWER_SPREAD") else {
             return;
         };
-        let rtl = std::env::var("COMIC_VIEWER_RTL").map_or(true, |v| v != "0");
+        let rtl = std::env::var("FLIPPY_VIEWER_RTL").map_or(true, |v| v != "0");
         let (source, _) = crate::source::open(std::path::Path::new(&path)).expect("open");
         let edges: Vec<Option<EdgeProfile>> = (0..source.len())
             .map(|i| {

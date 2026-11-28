@@ -101,13 +101,13 @@ cargo test --release ui_tests::samples_ -- --ignored
 ### 実際の本でのスコア表示（`spread_samples`、手動）
 
 ```sh
-COMIC_VIEWER_SPREAD=<本のパス> COMIC_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
+FLIPPY_VIEWER_SPREAD=<本のパス> FLIPPY_VIEWER_RTL=1 cargo test --release spread_samples -- --ignored --nocapture
 ```
 
-隣り合うページの組ごとに、判定結果と途中の値（stddev / corr / seam / inner）を表示する。`COMIC_VIEWER_RTL=0` で
+隣り合うページの組ごとに、判定結果と途中の値（stddev / corr / seam / inner）を表示する。`FLIPPY_VIEWER_RTL=0` で
 左綴じとして判定する。しきい値を変えるときは、下の 2 冊で、検出できる数と誤判定がないことを確認する。
 
-アプリ上では `RUST_LOG=comic_viewer=debug` で起動すると、ページを送るたびに判定した組のスコアと、
+アプリ上では `RUST_LOG=flippy_viewer=debug` で起動すると、ページを送るたびに判定した組のスコアと、
 ずらしたかどうかがログに出る。
 
 ### テスト用の本
