@@ -115,6 +115,9 @@ struct Viewer {
     drop_tx: Sender<(ViewportId, PathBuf)>,
     /// J キーで開く「ページへ移動」ダイアログ。開いている間は通常のキー操作を止める。
     jump: Option<JumpDialog>,
+    /// コントロールパネルをドラッグで動かした位置（ウィンドウに対する割合）。
+    /// None なら下端の中央。ウィンドウの大きさが変わっても、同じ割合の位置に置く。
+    controls_at: Option<Vec2>,
 }
 
 /// 「ページへ移動」ダイアログの入力状態。
@@ -132,6 +135,8 @@ struct Settings {
     rtl: bool,
     show_info: bool,
     spread_mode: bool,
+    /// マウス操作用のコントロールパネル（C キーで切り替え）
+    show_controls: bool,
 }
 
 impl Default for Settings {
@@ -140,9 +145,31 @@ impl Default for Settings {
             rtl: true,
             show_info: true,
             spread_mode: false,
+            show_controls: true,
         }
     }
 }
+
+/// ページ移動の操作。キー・クリック・コントロールパネルで共通に使う（[`Book::navigate`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nav {
+    /// 次へ。見開き表示中は 2 ページ（見開きの絵が分かれてしまう場合は 1 ページ）。
+    Next,
+    Prev,
+    /// 1 ページだけ進む / 戻る（見開きの組み合わせをずらす）。
+    ShiftNext,
+    ShiftPrev,
+    /// [`SKIP_PAGES`] ページ進む / 戻る。本の端を越える場合は端で止まる。
+    SkipNext,
+    SkipPrev,
+    First,
+    Last,
+    /// 指定のページ（0 始まり）へ。
+    To(usize),
+}
+
+/// Ctrl + ← / → とコントロールパネルの ▶▶ で進む・戻るページ数。
+const SKIP_PAGES: usize = 10;
 
 struct Book {
     source: Arc<dyn PageSource>,
@@ -360,6 +387,7 @@ impl Viewer {
             goto_page: None,
             drop_tx,
             jump: None,
+            controls_at: None,
         }
     }
 
@@ -485,6 +513,8 @@ impl Viewer {
             prev,
             shift_next,
             shift_prev,
+            skip_next,
+            skip_prev,
             first,
             last,
             toggle_fs,
@@ -492,6 +522,7 @@ impl Viewer {
             toggle_rtl,
             toggle_info,
             toggle_spread,
+            toggle_controls,
             fullscreen,
         ) = ui.input(|i| {
             let right = i.key_pressed(Key::ArrowRight);
@@ -508,13 +539,18 @@ impl Viewer {
                 (right, left)
             };
             let shift = i.modifiers.shift;
+            // Ctrl + ← / → は 10 ページ。通常のページ送りとしては扱わない。
+            let ctrl = i.modifiers.ctrl;
+            let (step_next, step_prev) = (r_next && !ctrl, r_prev && !ctrl);
             (
                 i.key_pressed(Key::J),
                 i.key_pressed(Key::L),
-                r_next || fwd,
-                r_prev || back,
-                r_next && shift,
-                r_prev && shift,
+                step_next || fwd,
+                step_prev || back,
+                step_next && shift,
+                step_prev && shift,
+                r_next && ctrl,
+                r_prev && ctrl,
                 i.key_pressed(Key::Home),
                 i.key_pressed(Key::End),
                 i.key_pressed(Key::F) || i.key_pressed(Key::F11),
@@ -522,6 +558,7 @@ impl Viewer {
                 i.key_pressed(Key::R),
                 i.key_pressed(Key::I),
                 i.key_pressed(Key::D),
+                i.key_pressed(Key::C),
                 i.viewport().fullscreen.unwrap_or(false),
             )
         });
@@ -549,6 +586,9 @@ impl Viewer {
         if toggle_info {
             self.settings.show_info = !self.settings.show_info;
         }
+        if toggle_controls {
+            self.settings.show_controls = !self.settings.show_controls;
+        }
         if toggle_spread {
             self.settings.spread_mode = !self.settings.spread_mode;
             if let Some(book) = &mut self.book {
@@ -562,33 +602,20 @@ impl Viewer {
         }
 
         if let Some(book) = &mut self.book {
-            let n = book.source.len();
             let ppp = ui.ctx().pixels_per_point();
             let rtl = self.settings.rtl;
-            if next {
-                let step = book.nav_step(true, shift_next, rect, ppp, rtl);
-                if book.page + step < n {
-                    book.page += step;
-                }
-            }
-            if prev && book.page > 0 {
-                let step = book.nav_step(false, shift_prev, rect, ppp, rtl);
-                book.page = book.page.saturating_sub(step);
-            }
-            if first {
-                book.page = 0;
-            }
-            if last {
-                book.page = if book.spread_mode
-                    && n > 1
-                    && book
-                        .spread_pair(rect, ui.ctx().pixels_per_point())
-                        .is_some()
-                {
-                    n - 2
-                } else {
-                    n.saturating_sub(1)
-                };
+            let navs = [
+                (next && !shift_next).then_some(Nav::Next),
+                shift_next.then_some(Nav::ShiftNext),
+                (prev && !shift_prev).then_some(Nav::Prev),
+                shift_prev.then_some(Nav::ShiftPrev),
+                skip_next.then_some(Nav::SkipNext),
+                skip_prev.then_some(Nav::SkipPrev),
+                first.then_some(Nav::First),
+                last.then_some(Nav::Last),
+            ];
+            for nav in navs.into_iter().flatten() {
+                book.navigate(nav, rect, ppp, rtl);
             }
         }
     }
@@ -612,6 +639,7 @@ impl Viewer {
 
                 let rtl = self.settings.rtl;
                 let show_info = self.settings.show_info;
+                let show_controls = self.settings.show_controls;
                 let error = self.error.clone();
                 match self.book.as_mut() {
                     None => draw_empty(ui, rect, error.as_deref(), self.open_rx.is_some()),
@@ -620,33 +648,34 @@ impl Viewer {
                         if clicks.secondary && self.jump.is_none() {
                             book.toggle_loupe();
                         }
+                        let ppp = ui.ctx().pixels_per_point();
                         if let Some(pos) = clicks.primary.filter(|_| self.jump.is_none()) {
                             // 画面の左右半分クリックでページ送り（右綴じなら左クリックで次へ）
                             let left_half = pos.x < rect.center().x;
-                            let forward = left_half == rtl;
-                            let n = book.source.len();
-                            let step = book.nav_step(
-                                forward,
-                                false,
-                                rect,
-                                ui.ctx().pixels_per_point(),
-                                rtl,
-                            );
-                            if forward && book.page + step < n {
-                                book.page += step;
-                            } else if !forward && book.page > 0 {
-                                book.page = book.page.saturating_sub(step);
-                            }
+                            let nav = if left_half == rtl {
+                                Nav::Next
+                            } else {
+                                Nav::Prev
+                            };
+                            book.navigate(nav, rect, ppp, rtl);
                         }
+                        let spread_pair = book.spread_pair(rect, ppp);
                         if show_info {
-                            draw_info(
+                            draw_info(ui, rect, book, rtl, spread_pair.is_some());
+                        }
+                        if show_controls
+                            && let Some(nav) = controls::show(
                                 ui,
+                                self.viewport_id,
                                 rect,
+                                &mut self.controls_at,
                                 book,
                                 rtl,
-                                book.spread_pair(rect, ui.ctx().pixels_per_point())
-                                    .is_some(),
-                            );
+                                spread_pair,
+                            )
+                        {
+                            book.navigate(nav, rect, ppp, rtl);
+                            ui.ctx().request_repaint();
                         }
                     }
                 }
@@ -1072,6 +1101,45 @@ impl Book {
         spread_fits(rect, first_size, second_size).then_some((self.page, self.page + 1))
     }
 
+    /// ページを移動する。範囲外へは動かない（最後のページで「次へ」を押しても何もしない）。
+    fn navigate(&mut self, nav: Nav, rect: Rect, ppp: f32, rtl: bool) {
+        let n = self.source.len();
+        match nav {
+            Nav::Next | Nav::ShiftNext => {
+                let step = self.nav_step(true, nav == Nav::ShiftNext, rect, ppp, rtl);
+                if self.page + step < n {
+                    self.page += step;
+                }
+            }
+            Nav::Prev | Nav::ShiftPrev => {
+                if self.page > 0 {
+                    let step = self.nav_step(false, nav == Nav::ShiftPrev, rect, ppp, rtl);
+                    self.page = self.page.saturating_sub(step);
+                }
+            }
+            Nav::SkipNext => {
+                let last = self.last_page(rect, ppp);
+                if self.page < last {
+                    self.page = (self.page + SKIP_PAGES).min(last);
+                }
+            }
+            Nav::SkipPrev => self.page = self.page.saturating_sub(SKIP_PAGES),
+            Nav::First => self.page = 0,
+            Nav::Last => self.page = self.last_page(rect, ppp),
+            Nav::To(page) => self.page = page.min(n.saturating_sub(1)),
+        }
+    }
+
+    /// 最後まで進んだときの `page`。見開きで 2 ページ並んでいれば、最後の 2 ページの 1 ページ目。
+    fn last_page(&self, rect: Rect, ppp: f32) -> usize {
+        let n = self.source.len();
+        if n > 1 && self.spread_pair(rect, ppp).is_some() {
+            n - 2
+        } else {
+            n.saturating_sub(1)
+        }
+    }
+
     /// ページ送りの量。見開きで表示中なら通常は 2 ページだが、送った先で見開きの絵が
     /// 2 回に分かれてしまう場合は 1 ページだけ送って組み合わせをずらす（[`realign_spread`]）。
     fn nav_step(&self, forward: bool, shifted: bool, rect: Rect, ppp: f32, rtl: bool) -> usize {
@@ -1307,6 +1375,8 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
         .rect_filled(bg, 4.0, Color32::from_black_alpha(160));
     ui.painter().galley(pos, galley, Color32::from_gray(220));
 }
+
+mod controls;
 
 #[cfg(test)]
 mod ui_tests;

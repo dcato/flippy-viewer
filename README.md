@@ -2,16 +2,52 @@
 
 大きな画像のページ切り替え速度と安定性を最優先にした、macOS / Windows 向けの最小構成コミックビューア（Rust + egui）。
 
-## インストール（macOS、Apple Silicon）
+## インストール（Homebrew）
+
+対応環境: macOS、Apple Silicon（M1 以降）の Mac。[Homebrew](https://brew.sh) が必要です。
+
+### インストール
 
 ```sh
 brew install --cask dcato/tap/flippy-viewer
-brew update && brew upgrade --cask flippy-viewer   # 新しい版が出たとき
 ```
 
-Apple の Developer ID による署名と公証はしていません（ad-hoc 署名のみ）。Homebrew でインストールすると
-quarantine 属性を外すので、そのまま起動できます。GitHub Release から zip を直接ダウンロードした場合は、
-展開後に `xattr -dr com.apple.quarantine "Flippy Viewer.app"` を実行してから開いてください。
+tap（[dcato/homebrew-tap](https://github.com/dcato/homebrew-tap)）の追加も、このコマンドで自動的に行われます。
+アプリは `/Applications/Flippy Viewer.app` に入ります。Launchpad や Spotlight から「Flippy Viewer」で起動するか、
+コマンドラインから開きます。
+
+```sh
+open -a "Flippy Viewer" ~/Comics/some-book.cbz
+```
+
+### 更新
+
+```sh
+brew update
+brew upgrade --cask flippy-viewer
+```
+
+### アンインストール
+
+```sh
+brew uninstall --cask flippy-viewer
+brew uninstall --zap --cask flippy-viewer   # ウィンドウの状態などの保存データも消す場合
+brew untap dcato/tap                        # tap も不要になった場合
+```
+
+### 署名について
+
+Apple の Developer ID による署名と公証はしていません（ad-hoc 署名のみ）。Homebrew でインストールすると、
+インストール時に quarantine 属性を外すので、そのまま起動できます。
+
+「開けません」「壊れているため開けません」と表示された場合は、quarantine 属性を外してください。
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Flippy Viewer.app"
+```
+
+[GitHub Release](https://github.com/dcato/flippy-viewer/releases) から zip を直接ダウンロードした場合も、
+展開したアプリに同じコマンドを実行してから開いてください。
 
 ## セットアップ（macOS）
 
@@ -56,7 +92,17 @@ VS Code では推奨拡張（rust-analyzer, CodeLLDB など）を入れ、F5 で
 | R | 右綴じ / 左綴じ 切替 |
 | D | 単ページ / 見開きモード切替 |
 | Shift + ← / → | 見開き表示を1ページずらす |
+| Ctrl + ← / → | 10 ページ進む / 戻る（本の端で止まる）。macOS では「操作スペースの切り替え」と重なるので、使うにはシステム設定 → キーボード → キーボードショートカット → Mission Control で、そのショートカットをオフにする |
 | I | 情報表示 切替 |
+| C | コントロールパネルの表示 / 非表示 |
+
+### コントロールパネル（マウス操作）
+
+画面の下に、動画プレイヤーのようなコントロールパネルを表示します（C キーで表示 / 非表示）。
+
+- シークバー: 現在のページの位置を示します。クリック・ドラッグした位置のページへ移動します。右綴じでは右端が最初のページです。
+- ボタン: ページ番号の両側に、内側から「1 ページずらす（▶|）」「ページ送り（▶）」「10 ページ進む / 戻る（▶▶）」「最初 / 最後へ（▶▶|）」。右綴じでは左側のボタンが「次」の方向です。ウィンドウが狭いときは ▶▶ を省きます。
+- ページ番号の部分やボタンの左右の余白をドラッグすると、パネルを移動できます。ウィンドウの大きさを変えても、同じ割合の位置に残ります。
 
 見開きモードでは、ページを送った先で 1 枚の見開きの絵が 2 回に分かれてしまう場合、自動で 1 ページだけ送って
 組み合わせをずらします（ページの端の絵がつながっているかで判定）。判定できない場合は通常どおり 2 ページ送ります。

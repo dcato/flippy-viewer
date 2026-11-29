@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, ViewportId};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
+use super::controls::SCRUBBER_LABEL;
 use super::{PREFETCH, Settings, Viewer};
 
 /// 見開きが並ぶ横長のウィンドウ（論理 pt）。
@@ -381,6 +383,317 @@ fn going_back_keeps_the_prefetched_pages_cached() {
         );
     }
     assert_eq!(shown(&h), "1-2");
+}
+
+// ---- コントロールパネル ----
+
+/// パネルのボタン（アクセシビリティ上の名前で探す）を押し、ページが届くまで待つ。
+fn click(harness: &mut TestHarness, label: &str) {
+    harness.get_by_label(label).click();
+    harness.step();
+    settle(harness);
+}
+
+fn widget_rect(harness: &TestHarness, label: &str) -> Rect {
+    harness.get_by_label(label).rect()
+}
+
+/// シークバーの、左端から `t`（0.0〜1.0）の位置をクリックする。
+fn click_scrubber(harness: &mut TestHarness, t: f32) {
+    let bar = widget_rect(harness, SCRUBBER_LABEL);
+    let pos = Pos2::new(bar.left() + bar.width() * t, bar.center().y);
+    harness.hover_at(pos);
+    harness.step();
+    harness.drag_at(pos);
+    harness.step();
+    harness.drop_at(pos);
+    harness.step();
+    settle(harness);
+}
+
+/// パネルのボタンが、画面の左からこの順に並んでいること。
+fn assert_left_to_right(harness: &TestHarness, labels: &[&str]) {
+    let xs: Vec<f32> = labels
+        .iter()
+        .map(|label| widget_rect(harness, label).center().x)
+        .collect();
+    assert!(
+        xs.windows(2).all(|w| w[0] < w[1]),
+        "buttons are not in this order from the left: {labels:?} (x = {xs:?})"
+    );
+}
+
+#[test]
+fn rtl_controls_put_the_next_page_on_the_left() {
+    let (_dir, book) = temp_book(8, None, true);
+    let mut h = launch(&book, TALL);
+    // 右綴じ: 左から [最後] [10 次] [次] [1 ページ次] … [1 ページ前] [前] [10 前] [最初]
+    assert_left_to_right(
+        &h,
+        &[
+            "Last page",
+            "Forward 10 pages",
+            "Next page",
+            "Shift one page forward",
+            "Shift one page back",
+            "Previous page",
+            "Back 10 pages",
+            "First page",
+        ],
+    );
+
+    click(&mut h, "Next page");
+    click(&mut h, "Next page");
+    assert_eq!(shown(&h), "3");
+    click(&mut h, "Previous page");
+    assert_eq!(shown(&h), "2");
+    click(&mut h, "Last page");
+    assert_eq!(shown(&h), "8");
+    click(&mut h, "First page");
+    assert_eq!(shown(&h), "1");
+}
+
+#[test]
+fn ltr_controls_put_the_next_page_on_the_right() {
+    let (_dir, book) = temp_book(8, None, false);
+    let mut h = launch(&book, TALL);
+    press(&mut h, Key::R);
+    assert_left_to_right(
+        &h,
+        &[
+            "First page",
+            "Back 10 pages",
+            "Previous page",
+            "Shift one page back",
+            "Shift one page forward",
+            "Next page",
+            "Forward 10 pages",
+            "Last page",
+        ],
+    );
+    click(&mut h, "Next page");
+    assert_eq!(shown(&h), "2");
+}
+
+fn press_ctrl(harness: &mut TestHarness, key: Key) {
+    harness.key_press_modifiers(Modifiers::CTRL, key);
+    harness.step();
+    settle(harness);
+}
+
+#[test]
+fn ctrl_arrows_skip_ten_pages_and_stop_at_the_ends() {
+    // 右綴じ: Ctrl + ← で 10 ページ進む。
+    let (_dir, book) = temp_book(25, None, true);
+    let mut h = launch(&book, TALL);
+    press_ctrl(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "11");
+    press_ctrl(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "21");
+    // 最後を越える分は最後のページで止まる。
+    press_ctrl(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "25");
+    press_ctrl(&mut h, Key::ArrowRight);
+    assert_eq!(shown(&h), "15");
+    press_ctrl(&mut h, Key::ArrowRight);
+    press_ctrl(&mut h, Key::ArrowRight);
+    assert_eq!(shown(&h), "1");
+}
+
+#[test]
+fn ltr_ctrl_right_skips_forward() {
+    let (_dir, book) = temp_book(25, None, false);
+    let mut h = launch(&book, TALL);
+    press(&mut h, Key::R);
+    press_ctrl(&mut h, Key::ArrowRight);
+    assert_eq!(shown(&h), "11");
+    press_ctrl(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "1");
+}
+
+#[test]
+fn skip_buttons_move_ten_pages_and_keep_spreads() {
+    let (_dir, book) = temp_book(25, None, true);
+    let mut h = launch(&book, WIDE);
+    press(&mut h, Key::D);
+    click(&mut h, "Forward 10 pages");
+    assert_eq!(shown(&h), "11-12");
+    click(&mut h, "Forward 10 pages");
+    assert_eq!(shown(&h), "21-22");
+    // 見開きでは、最後の 2 ページ（24-25）で止まる。
+    click(&mut h, "Forward 10 pages");
+    assert_eq!(shown(&h), "24-25");
+    click(&mut h, "Back 10 pages");
+    assert_eq!(shown(&h), "14-15");
+}
+
+#[test]
+fn narrow_window_leaves_out_the_skip_buttons() {
+    let (_dir, book) = temp_book(25, None, true);
+    let mut h = launch(&book, Vec2::new(360.0, 600.0));
+    assert!(h.query_by_label("Forward 10 pages").is_none());
+    assert!(h.query_by_label("Next page").is_some());
+    // パネルはウィンドウからはみ出さない。
+    let left = widget_rect(&h, "Last page");
+    let right = widget_rect(&h, "First page");
+    assert!(
+        left.left() >= 0.0 && right.right() <= 360.0,
+        "{left:?} {right:?}"
+    );
+    // Ctrl + ← は使える。
+    press_ctrl(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "11");
+}
+
+#[test]
+fn controls_move_by_spreads_and_shift_by_one_page() {
+    let (_dir, book) = temp_book(8, Some(3), true);
+    let mut h = launch(&book, WIDE);
+    press(&mut h, Key::D);
+    // ボタンでも、キーと同じく見開きの自動調整が効く。
+    click(&mut h, "Next page");
+    assert_eq!(shown(&h), "3-4");
+    click(&mut h, "Next page");
+    assert_eq!(shown(&h), "4-5");
+    click(&mut h, "Shift one page forward");
+    assert_eq!(shown(&h), "5-6");
+    click(&mut h, "Shift one page back");
+    assert_eq!(shown(&h), "4-5");
+    click(&mut h, "Last page");
+    assert_eq!(shown(&h), "7-8");
+}
+
+#[test]
+fn rtl_scrubber_starts_at_the_right_end() {
+    let (_dir, book) = temp_book(9, None, true);
+    let mut h = launch(&book, TALL);
+    click_scrubber(&mut h, 0.0);
+    assert_eq!(shown(&h), "9");
+    click_scrubber(&mut h, 0.5);
+    assert_eq!(shown(&h), "5");
+    click_scrubber(&mut h, 1.0);
+    assert_eq!(shown(&h), "1");
+}
+
+#[test]
+fn ltr_scrubber_starts_at_the_left_end() {
+    let (_dir, book) = temp_book(9, None, false);
+    let mut h = launch(&book, TALL);
+    press(&mut h, Key::R);
+    click_scrubber(&mut h, 1.0);
+    assert_eq!(shown(&h), "9");
+    click_scrubber(&mut h, 0.25);
+    assert_eq!(shown(&h), "3");
+}
+
+#[test]
+fn dragging_the_scrubber_follows_the_pointer() {
+    let (_dir, book) = temp_book(9, None, true);
+    let mut h = launch(&book, TALL);
+    let bar = widget_rect(&h, SCRUBBER_LABEL);
+    let at = |t: f32| Pos2::new(bar.left() + bar.width() * t, bar.center().y);
+    h.hover_at(at(1.0));
+    h.step();
+    h.drag_at(at(1.0));
+    h.step();
+    // 右綴じなので、左へドラッグすると先のページへ進む。
+    for (t, page) in [(0.75, "3"), (0.5, "5"), (0.0, "9")] {
+        h.hover_at(at(t));
+        h.step();
+        assert_eq!(shown(&h), page);
+    }
+    h.drop_at(at(0.0));
+    h.step();
+    settle(&mut h);
+    assert_eq!(shown(&h), "9");
+}
+
+#[test]
+fn c_toggles_the_controls() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+    assert!(h.query_by_label("Next page").is_some());
+    press(&mut h, Key::C);
+    assert!(h.query_by_label("Next page").is_none());
+    // 非表示でもキーでのページ送りはそのまま。
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "2");
+    press(&mut h, Key::C);
+    assert!(h.query_by_label("Next page").is_some());
+}
+
+#[test]
+fn controls_can_be_dragged_by_their_background() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+    let before = widget_rect(&h, SCRUBBER_LABEL);
+    // ページ番号の表示はクリックに反応しないので、そこをつかむとパネルが動く。
+    // （ボタンやシークバーのすぐ近くは、egui の当たり判定の広げ（interact_radius）でそちらに取られる）
+    let grab = widget_rect(&h, "1 / 4").center();
+    let delta = Vec2::new(-150.0, -400.0);
+    h.hover_at(grab);
+    h.step();
+    h.drag_at(grab);
+    h.step();
+    for i in 1..=5 {
+        h.hover_at(grab + delta * (i as f32 / 5.0));
+        h.step();
+    }
+    h.drop_at(grab + delta);
+    h.step();
+    h.step();
+
+    let after = widget_rect(&h, SCRUBBER_LABEL);
+    let moved = after.min - before.min;
+    assert!(
+        (moved - delta).length() < 1.0,
+        "the panel moved by {moved:?}, expected {delta:?}"
+    );
+    // パネルのドラッグでページは変わらない。
+    assert_eq!(shown(&h), "1");
+}
+
+#[test]
+fn controls_follow_the_window_when_it_is_resized() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+    let panel_center = |h: &TestHarness| widget_rect(h, "1 / 4").center();
+
+    // 動かしていなければ、下端の中央に付いてくる。
+    h.set_size(WIDE);
+    h.step();
+    h.step();
+    let at = panel_center(&h);
+    assert!((at.x - WIDE.x / 2.0).abs() < 3.0, "{at:?}");
+    assert!(at.y > WIDE.y - 120.0, "{at:?}");
+    // 位置の割合はパネルの下端中央で覚える。ページ番号の中心からそこまでのずれ。
+    let to_anchor = Pos2::new(WIDE.x / 2.0, WIDE.y - 44.0) - at;
+
+    // 動かした後は、ウィンドウに対して同じ割合の位置に残る。
+    let grab = panel_center(&h);
+    let target = Pos2::new(WIDE.x * 0.25, WIDE.y * 0.5);
+    h.hover_at(grab);
+    h.step();
+    h.drag_at(grab);
+    h.step();
+    for i in 1..=5 {
+        h.hover_at(grab + (target - grab) * (i as f32 / 5.0));
+        h.step();
+    }
+    h.drop_at(target);
+    h.step();
+    let before = panel_center(&h);
+    h.set_size(TALL);
+    h.step();
+    h.step();
+    let after = panel_center(&h);
+    let anchor = before + to_anchor;
+    let expected = Pos2::new(anchor.x / WIDE.x * TALL.x, anchor.y / WIDE.y * TALL.y) - to_anchor;
+    // egui はパネルの位置をピクセルに丸めるので数 pt ずれる。付いてこなければ 150pt 以上ずれる。
+    assert!(
+        (after - expected).length() < 5.0,
+        "after resize the panel is at {after:?}, expected about {expected:?}"
+    );
 }
 
 // ---- 手元のサンプルの本（samples/ にある場合だけ。docs/spread-detection.md を参照） ----
