@@ -25,6 +25,8 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: app::window_builder(),
+        // 保存するのは本ごとの記憶（app/history.rs）だけ。ウィンドウの位置と大きさは今までどおり既定値で開く。
+        persist_window: false,
         ..Default::default()
     };
 

@@ -5,7 +5,7 @@
 //! 描画結果（ピクセル）は見ない。表示中のページと、見開きで左右どちらに置いたかを、内部の状態から確かめる。
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, ViewportId};
@@ -13,6 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use super::controls::SCRUBBER_LABEL;
+use super::history::History;
 use super::view::Zoom;
 use super::{Layout, PREFETCH, Settings, Viewer};
 
@@ -45,7 +46,7 @@ fn launch(path: &Path, size: Vec2) -> TestHarness {
     let mut viewer = Viewer::new(
         harness.ctx.clone(),
         ViewportId::ROOT,
-        Settings::default(),
+        Arc::new(Mutex::new(History::default())),
         drop_tx,
     );
     viewer.open(path.to_path_buf());
@@ -967,4 +968,67 @@ fn samples_ltr_book_realigns_at_the_spread() {
     assert_eq!(forward, ["3-4", "4-5", "6-7"]);
     let backward = walk(&mut h, &[Key::ArrowLeft, Key::ArrowLeft]);
     assert_eq!(backward, ["4-5", "2-3"]);
+}
+
+// ---- 本ごとの記憶 ----
+
+/// 同じウィンドウで `path` を開き直し、読み込みが終わるまで待つ。
+fn reopen(harness: &mut TestHarness, path: &Path) {
+    harness
+        .state_mut()
+        .as_mut()
+        .expect("viewer")
+        .open(path.to_path_buf());
+    wait_until(harness, "the book to reopen", |v| {
+        v.open_rx.is_none() && v.book.is_some()
+    });
+    settle(harness);
+}
+
+fn settings(harness: &TestHarness) -> Settings {
+    viewer(harness).settings
+}
+
+#[test]
+fn each_book_reopens_at_its_last_page_with_its_settings() {
+    let (_a_dir, a) = temp_book(8, None, true);
+    let (_b_dir, b) = temp_book(8, None, true);
+    let mut h = launch(&a, WIDE);
+    walk(&mut h, &[Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft]);
+    for key in [Key::D, Key::R, Key::I, Key::C, Key::W] {
+        press(&mut h, key);
+    }
+    let a_settings = settings(&h);
+    assert_eq!(viewer(&h).book.as_ref().map(|b| b.page), Some(3));
+    assert!(a_settings.spread_mode && !a_settings.rtl && !a_settings.show_info);
+    assert_eq!(a_settings.zoom, Zoom::FitWidth);
+
+    // 初めての本は、最後に見ていた本（a）と同じ設定で、先頭から開く。
+    reopen(&mut h, &b);
+    assert_eq!(settings(&h), a_settings);
+    assert_eq!(viewer(&h).book.as_ref().map(|b| b.page), Some(0));
+    assert!(viewer(&h).book.as_ref().is_some_and(|b| b.spread_mode));
+    press(&mut h, Key::D); // b だけ単ページに戻す
+    press(&mut h, Key::ArrowRight);
+    assert!(!settings(&h).spread_mode);
+
+    // a は前回のページと設定で開く（b での変更は a に影響しない）。
+    reopen(&mut h, &a);
+    assert_eq!(settings(&h), a_settings);
+    assert_eq!(viewer(&h).book.as_ref().map(|b| b.page), Some(3));
+    assert_eq!(shown(&h), "4-5");
+
+    // b も、自分の設定とページで開く。
+    reopen(&mut h, &b);
+    assert!(!settings(&h).spread_mode);
+    assert_eq!(viewer(&h).book.as_ref().map(|b| b.page), Some(1));
+}
+
+#[test]
+fn an_explicit_page_wins_over_the_remembered_one() {
+    let (_dir, book) = temp_book(8, None, true);
+    let mut h = launch(&book, TALL);
+    walk(&mut h, &[Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft]);
+    reopen(&mut h, &book.join("002.png"));
+    assert_eq!(shown(&h), "2");
 }

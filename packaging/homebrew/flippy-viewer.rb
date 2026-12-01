@@ -27,5 +27,8 @@ cask "flippy-viewer" do
         args: ["-dr", "com.apple.quarantine", "{{appdir}}/Flippy Viewer.app"]
   end
 
-  zap trash: "~/Library/Saved Application State/com.cato.flippy-viewer.savedState"
+  zap trash: [
+    "~/Library/Application Support/flippy-viewer",
+    "~/Library/Saved Application State/com.cato.flippy-viewer.savedState",
+  ]
 end

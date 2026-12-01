@@ -7,7 +7,7 @@
 use egui::Vec2;
 
 /// 拡大のしかた。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Zoom {
     /// ページ全体（見開きなら 2 ページ）がウィンドウに収まる大きさ（既定）
     Fit,

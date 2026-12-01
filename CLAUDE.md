@@ -52,6 +52,7 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 | `src/main.rs` | eframe の起動、ウィンドウ設定 |
 | `src/app.rs` | UI スレッド側の全ロジック（入力、テクスチャ管理、先読み計画、描画、複数ウィンドウの管理）。ウィンドウごとに `Viewer` を持ち、2 枚目以降は deferred viewport |
 | `src/app/view.rs` | ズームとスクロールの計算（倍率、デコード先の枠、パンの範囲、Space でのスクロール順）。描画や入力からは独立した純粋な関数だけ |
+| `src/app/history.rs` | 本ごとの最後のページと表示設定（`Settings`）の記憶。eframe の persistence（`App::save`）で `app.ron` に保存する。初めての本には最後に見ていた本の設定を使う |
 | `src/app/controls.rs` | マウス操作用のコントロールパネル（シークバーとページ送りのボタン）。ページ移動は `Nav` を返して `Book::navigate` に任せる（キー・クリックと共通）。ボタンとシークバーはフォーカスを取らない（Space や矢印キーと二重に効くため） |
 | `src/loader.rs` | デコードワーカー群、優先度付きキュー（丸ごと差し替え方式） |
 | `src/decode.rs` | デコード + 表示サイズへの縮小 |
@@ -160,7 +161,7 @@ UI の操作の流れは `src/app/ui_tests.rs`（`egui_kittest`）で、ウィ�
 2. 見開き表示（`Decoded::source_size` を使って横長ページを単独で表示、表紙を単独で表示するオプション）
 3. ~~ズーム・パン~~（対応済み: 幅合わせ・高さ合わせ・任意の倍率、ドラッグ・ホイール・Space でのスクロール）
 4. zip 内の Shift_JIS ファイル名への対応（`name_raw()` + `encoding_rs` で判定）
-5. ファイルを開くダイアログ（`rfd`）、最近開いたファイル、ページ位置の記憶（`eframe` の persistence 機能）
+5. ファイルを開くダイアログ（`rfd`）、最近開いたファイル（ページ位置と設定の本ごとの記憶は対応済み: `app/history.rs`）
 6. Windows でのビルド確認と配布（MSVC ツールチェイン）。macOS は .app 化と Homebrew（自前の tap
    `dcato/homebrew-tap`）での配布まで対応済み。リリースは `scripts/release.sh`（ad-hoc 署名のみで、公証はしない）
 7. ~~AVIF / JPEG XL への対応~~（対応済み）

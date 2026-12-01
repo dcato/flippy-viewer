@@ -21,6 +21,7 @@ use crate::macos_open_files::DockOpenFiles;
 use crate::source::{self, PageSource};
 use crate::spread::{self, EdgeProfile};
 
+use history::History;
 use view::Zoom;
 
 /// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。ウィンドウごと。メモリと相談して調整。
@@ -81,6 +82,7 @@ pub struct ViewerApp {
     /// 各ウィンドウへのドロップ。振り分け（既存ウィンドウを前面に出すか）はルートの logic で行う。
     drop_tx: Sender<(ViewportId, PathBuf)>,
     drop_rx: Receiver<(ViewportId, PathBuf)>,
+    history: Arc<Mutex<History>>,
 }
 
 /// ファイルを開く要求の出どころ。
@@ -120,6 +122,10 @@ struct Viewer {
     /// コントロールパネルをドラッグで動かした位置（ウィンドウに対する割合）。
     /// None なら下端の中央。ウィンドウの大きさが変わっても、同じ割合の位置に置く。
     controls_at: Option<Vec2>,
+    /// 本ごとのページと設定の記憶（全ウィンドウで共有）。
+    history: Arc<Mutex<History>>,
+    /// 最後に `history` へ記録した (本, ページ, 設定)。変わったときだけ記録し直す。
+    recorded: Option<(PathBuf, usize, Settings)>,
 }
 
 /// 「ページへ移動」ダイアログの入力状態。
@@ -130,8 +136,10 @@ struct JumpDialog {
     focus_pending: bool,
 }
 
-/// キー操作で切り替える表示設定。新しいウィンドウはルートの設定を引き継ぐ。
-#[derive(Clone, Copy)]
+/// キー操作で切り替える表示設定。本ごとに記憶し（[`history`]）、初めての本と新しいウィンドウには
+/// 最後に表示していた本の設定を使う。項目を足したときに古い保存データも読めるよう、足りない項目は既定値にする。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Settings {
     /// 右綴じ（→キーで前のページ）。日本の漫画向けにデフォルト true。
     rtl: bool,
@@ -324,10 +332,15 @@ impl ViewerApp {
     ) -> Self {
         dock_open_files.set_context(&cc.egui_ctx);
         let (drop_tx, drop_rx) = mpsc::channel();
+        let history: History = cc
+            .storage
+            .and_then(|storage| eframe::get_value(storage, history::STORAGE_KEY))
+            .unwrap_or_default();
+        let history = Arc::new(Mutex::new(history));
         let mut root = Viewer::new(
             cc.egui_ctx.clone(),
             ViewportId::ROOT,
-            Settings::default(),
+            Arc::clone(&history),
             drop_tx.clone(),
         );
         if let Some(path) = initial {
@@ -342,6 +355,7 @@ impl ViewerApp {
             dock_open_files,
             drop_tx,
             drop_rx,
+            history,
         }
     }
 
@@ -419,7 +433,7 @@ impl ViewerApp {
         let mut viewer = Viewer::new(
             self.ctx.clone(),
             id,
-            self.root.settings,
+            Arc::clone(&self.history),
             self.drop_tx.clone(),
         );
         viewer.open(path);
@@ -472,6 +486,11 @@ fn normalize_path(path: &Path) -> PathBuf {
 }
 
 /// ルートの ui パスを必ず走らせる（ウィンドウの追加・削除は ui パスでしか反映されない）。
+/// panic で毒された Mutex でも中身を使う（記憶が壊れても表示は続ける）。
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn request_root_pass(ctx: &egui::Context) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
     ctx.request_repaint_of(ViewportId::ROOT);
@@ -481,9 +500,10 @@ impl Viewer {
     fn new(
         ctx: egui::Context,
         viewport_id: ViewportId,
-        settings: Settings,
+        history: Arc<Mutex<History>>,
         drop_tx: Sender<(ViewportId, PathBuf)>,
     ) -> Self {
+        let settings = lock(&history).last_settings();
         Self {
             ctx,
             viewport_id,
@@ -496,6 +516,8 @@ impl Viewer {
             drop_tx,
             jump: None,
             controls_at: None,
+            history,
+            recorded: None,
         }
     }
 
@@ -521,8 +543,10 @@ impl Viewer {
     /// 読み込み中のものがあれば捨てて、`path` を開き直す。
     fn open(&mut self, path: PathBuf) {
         let thread_path = path.clone();
-        self.book_path = Some(source::book_location(&normalize_path(&path)).0);
-        self.goto_page = None;
+        let (book_path, page) = source::book_location(&normalize_path(&path));
+        self.book_path = Some(book_path);
+        // 本の中の画像ファイルが指定されたら、記憶しているページよりそちらを優先する。
+        self.goto_page = page;
         let ctx = self.ctx.clone();
         let viewport_id = self.viewport_id;
         let (tx, rx) = mpsc::channel();
@@ -578,10 +602,24 @@ impl Viewer {
             }
             Ok((src, start)) => {
                 log::info!("opened {} ({} pages)", src.title(), src.len());
+                // 前回開いたときのページと設定。初めての本なら、最後に見ていた本の設定で先頭から。
+                let remembered = self
+                    .book_path
+                    .as_deref()
+                    .and_then(|p| lock(&self.history).get(p));
+                self.settings = match &remembered {
+                    Some(state) => state.settings,
+                    None => lock(&self.history).last_settings(),
+                };
                 let start = self
                     .goto_page
                     .take()
                     .and_then(|name| find_page(src.as_ref(), &name))
+                    .or_else(|| {
+                        let state = remembered?;
+                        find_page(src.as_ref(), &state.page_name)
+                            .or(Some(state.page.min(src.len() - 1)))
+                    })
                     .unwrap_or(start);
                 self.error = None;
                 // 旧 Book（とその Loader）はここで drop され、ワーカーは停止する。
@@ -783,6 +821,21 @@ impl Viewer {
             });
 
         self.show_jump_dialog(ui);
+        self.remember();
+    }
+
+    /// 表示中の本のページと設定が変わっていれば `history` に記録する（保存は `App::save` で）。
+    fn remember(&mut self) {
+        let (Some(book), Some(path), None) = (&self.book, &self.book_path, &self.open_rx) else {
+            return;
+        };
+        let state = (path.clone(), book.page, self.settings);
+        if self.recorded.as_ref() == Some(&state) {
+            return;
+        }
+        let name = book.source.page_name(book.page).to_owned();
+        lock(&self.history).record(path, book.page, name, self.settings);
+        self.recorded = Some(state);
     }
 
     /// 「ページへ移動」ダイアログ。Enter / Go で移動（空欄なら何もせず閉じる）、
@@ -857,6 +910,15 @@ fn child_window_ui(ui: &mut egui::Ui, viewer: &Mutex<Viewer>, closed: &AtomicBoo
 }
 
 impl eframe::App for ViewerApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, history::STORAGE_KEY, &*lock(&self.history));
+    }
+
+    /// egui のメモリ（パネルの位置など）は保存しない。記憶するのは `history` だけ。
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     /// `ui` の直前に毎回呼ばれ、ルートが他のウィンドウに隠れていたり非表示にしていて `ui` が
     /// 呼ばれないときも `request_repaint` で呼ばれる。Finder / Dock から開いたファイルを
     /// 取りこぼさないよう、その振り分けはここで行う（描画はしない）。
@@ -1607,6 +1669,7 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 }
 
 mod controls;
+mod history;
 mod view;
 
 #[cfg(test)]

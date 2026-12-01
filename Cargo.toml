@@ -20,7 +20,8 @@ resources = ["THIRD_PARTY_NOTICES.md"]
 osx_info_plist_exts = ["assets/document-types.plist"]
 
 [dependencies]
-eframe = "0.37"
+# persistence: 本ごとのページ位置と設定の記憶（src/app/history.rs）
+eframe = { version = "0.37", features = ["persistence"] }
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = [
     "jpeg",
@@ -43,6 +44,7 @@ zip = { version = "8", default-features = false, features = ["deflate"] }
 unrar = "0.5.8"
 tempfile = "3"
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 log = "0.4"
 env_logger = "0.11"
 macos-open-documents = { path = "crates/macos-open-documents" }
@@ -50,6 +52,8 @@ macos-open-documents = { path = "crates/macos-open-documents" }
 [dev-dependencies]
 # ウィンドウを出さずに Viewer を動かすテスト（src/app/ui_tests.rs）
 egui_kittest = "0.37"
+# 本ごとの記憶（eframe が RON で保存する）の読み書きを確かめる
+ron = "0.12"
 
 [lints.rust]
 unsafe_code = "forbid"
