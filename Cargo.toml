@@ -3,7 +3,7 @@ members = ["crates/macos-open-documents"]
 
 [package]
 name = "flippy-viewer"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.98"   # avif-decode 3 の MSRV（egui 0.37 は 1.95）
 description = "Fast, minimal comic / image viewer for macOS and Windows (egui)"
