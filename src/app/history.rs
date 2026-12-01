@@ -8,7 +8,7 @@
 //! `HashMap` だけで、ファイルへの書き出しは eframe が行う（終了時と、30 秒ごと）。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,9 @@ pub(super) struct History {
     books: HashMap<String, BookState>,
     /// 次に記録するときの通し番号（古い本を忘れる順番に使う）
     next_seq: u64,
+    /// 記録するたびに増える（保存はしない）。メニューの「最近開いた本」の作り直しの判断に使う。
+    #[serde(skip)]
+    revision: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -54,10 +57,26 @@ impl History {
         Some(state)
     }
 
+    /// 最後に表示したのが新しい順に、`n` 冊までの本のパス。
+    pub fn recent(&self, n: usize) -> Vec<PathBuf> {
+        let mut books: Vec<_> = self.books.iter().collect();
+        books.sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.seq));
+        books
+            .into_iter()
+            .take(n)
+            .map(|(k, _)| PathBuf::from(k))
+            .collect()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// `book` を表示中の状態を記録する。最後に見ていた本の設定としても覚える。
     pub fn record(&mut self, book: &Path, page: usize, page_name: String, settings: Settings) {
         let seq = self.next_seq;
         self.next_seq += 1;
+        self.revision += 1;
         self.last = settings;
         self.books.insert(
             key(book),
@@ -99,7 +118,6 @@ fn sanitize(mut settings: Settings) -> Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn spread() -> Settings {
         Settings {
@@ -126,6 +144,8 @@ mod tests {
         assert!(state.settings.spread_mode && !state.settings.rtl);
         // 最後に記録したのは b なので、初めての本は b の設定で開く。
         assert!(history.last_settings().rtl);
+        assert_eq!(history.recent(10), [b.clone(), a.clone()]);
+        assert_eq!(history.recent(1), [b]);
     }
 
     #[test]

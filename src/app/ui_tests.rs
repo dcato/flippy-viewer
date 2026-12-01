@@ -1065,3 +1065,30 @@ fn mode_keys_show_the_new_mode_briefly() {
     press(&mut h, Key::ArrowLeft);
     assert_eq!(toast(&h), None);
 }
+
+// ---- メニューの操作 ----
+
+#[test]
+fn menu_commands_go_through_the_same_path_as_keys() {
+    use super::ViewCommand;
+    let (_dir, book) = temp_book(8, None, true);
+    let mut h = launch(&book, TALL);
+    let run = |h: &mut TestHarness, command| {
+        h.state_mut().as_mut().expect("viewer").queue(command);
+        h.step();
+        settle(h);
+    };
+    run(&mut h, ViewCommand::Next);
+    assert_eq!(shown(&h), "2");
+    run(&mut h, ViewCommand::Last);
+    assert_eq!(shown(&h), "8");
+    run(&mut h, ViewCommand::Prev);
+    assert_eq!(shown(&h), "7");
+    run(&mut h, ViewCommand::ToggleRtl);
+    assert!(!settings(&h).rtl);
+    assert_eq!(toast(&h), Some(Mode::LeftToRight));
+    run(&mut h, ViewCommand::FitWidth);
+    assert_eq!(settings(&h).zoom, Zoom::FitWidth);
+    run(&mut h, ViewCommand::GoTo);
+    assert!(viewer(&h).jump.is_some());
+}

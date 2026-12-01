@@ -84,6 +84,8 @@ pub struct ViewerApp {
     drop_tx: Sender<(ViewportId, PathBuf)>,
     drop_rx: Receiver<(ViewportId, PathBuf)>,
     history: Arc<Mutex<History>>,
+    #[cfg(target_os = "macos")]
+    menu: menu::AppMenu,
 }
 
 /// ファイルを開く要求の出どころ。
@@ -129,6 +131,10 @@ struct Viewer {
     recorded: Option<(PathBuf, usize, Settings)>,
     /// R / D / W / H / 0 で切り替えたモードを、画面中央に一瞬だけ示す表示。
     toast: Option<Toast>,
+    /// メニューから届いた操作。次の描画でキー入力と一緒に処理する。
+    commands: Vec<ViewCommand>,
+    /// 前面にあるとき、最後にメニューへ知らせた状態（前面でなければ None）。
+    menu_state_sent: Option<MenuState>,
 }
 
 /// 「ページへ移動」ダイアログの入力状態。
@@ -249,6 +255,42 @@ struct PageClicks {
     zoom: Option<(f32, Pos2)>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// メニューから 1 つのウィンドウに対して行う操作。キーと同じ処理に流す（[`Keys::apply`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewCommand {
+    ToggleRtl,
+    ToggleSpread,
+    FitPage,
+    FitWidth,
+    FitHeight,
+    ZoomIn,
+    ZoomOut,
+    ToggleInfo,
+    ToggleControls,
+    ToggleLoupe,
+    /// 次のページ（綴じ方向によらず、読み進める方向）
+    Next,
+    Prev,
+    ShiftNext,
+    ShiftPrev,
+    SkipNext,
+    SkipPrev,
+    First,
+    Last,
+    /// 「ページへ移動」ダイアログを開く
+    GoTo,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// メニューの表示（チェックと有効・無効）に使う、ウィンドウの状態。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MenuState {
+    settings: Settings,
+    loupe: bool,
+    has_book: bool,
+}
+
 /// 1 フレーム分のキー入力。
 #[derive(Default)]
 struct Keys {
@@ -284,6 +326,32 @@ struct Keys {
 }
 
 impl Keys {
+    /// メニューの操作を、対応するキーが押されたものとして足す。
+    fn apply(&mut self, command: ViewCommand) {
+        let flag = match command {
+            ViewCommand::ToggleRtl => &mut self.toggle_rtl,
+            ViewCommand::ToggleSpread => &mut self.toggle_spread,
+            ViewCommand::FitPage => &mut self.zoom_fit,
+            ViewCommand::FitWidth => &mut self.fit_width,
+            ViewCommand::FitHeight => &mut self.fit_height,
+            ViewCommand::ZoomIn => &mut self.zoom_in,
+            ViewCommand::ZoomOut => &mut self.zoom_out,
+            ViewCommand::ToggleInfo => &mut self.toggle_info,
+            ViewCommand::ToggleControls => &mut self.toggle_controls,
+            ViewCommand::ToggleLoupe => &mut self.toggle_loupe,
+            ViewCommand::Next => &mut self.next,
+            ViewCommand::Prev => &mut self.prev,
+            ViewCommand::ShiftNext => &mut self.shift_next,
+            ViewCommand::ShiftPrev => &mut self.shift_prev,
+            ViewCommand::SkipNext => &mut self.skip_next,
+            ViewCommand::SkipPrev => &mut self.skip_prev,
+            ViewCommand::First => &mut self.first,
+            ViewCommand::Last => &mut self.last,
+            ViewCommand::GoTo => &mut self.open_jump,
+        };
+        *flag = true;
+    }
+
     fn read(i: &egui::InputState, rtl: bool) -> Self {
         let right = i.key_pressed(Key::ArrowRight);
         let left = i.key_pressed(Key::ArrowLeft);
@@ -359,7 +427,56 @@ impl ViewerApp {
             drop_tx,
             drop_rx,
             history,
+            #[cfg(target_os = "macos")]
+            menu: menu::AppMenu::install(&cc.egui_ctx),
         }
+    }
+
+    /// 前面にあるウィンドウ（どれも前面になければルート）。
+    #[cfg(target_os = "macos")]
+    fn focused_window(&self, ctx: &egui::Context) -> ViewportId {
+        self.live_windows()
+            .map(|w| w.id)
+            .find(|&id| ctx.input_for(id, |i| i.viewport().focused == Some(true)))
+            .unwrap_or(ViewportId::ROOT)
+    }
+
+    /// メニューの操作を処理し、メニューのチェックなどを前面のウィンドウに合わせる。
+    #[cfg(target_os = "macos")]
+    fn handle_menu(&mut self, ctx: &egui::Context) {
+        let focused = self.focused_window(ctx);
+        for action in self.menu.poll() {
+            match action {
+                menu::MenuAction::Open => {
+                    let picked = rfd::FileDialog::new()
+                        .set_title("Open")
+                        .add_filter(
+                            "Images and archives",
+                            &source::openable_extensions().collect::<Vec<_>>(),
+                        )
+                        .pick_files_or_folders();
+                    for path in picked.into_iter().flatten() {
+                        self.route_open(ctx, path, OpenOrigin::Dock);
+                    }
+                }
+                menu::MenuAction::OpenRecent(path) => {
+                    self.route_open(ctx, path, OpenOrigin::Dock);
+                }
+                menu::MenuAction::View(command) => {
+                    log::debug!("menu: {command:?}");
+                    self.with_viewer(focused, |viewer| viewer.queue(command));
+                }
+            }
+        }
+
+        let mut state = None;
+        self.with_viewer(focused, |viewer| state = Some(viewer.menu_state()));
+        if let Some(state) = state {
+            self.menu.sync(state);
+        }
+        let history = lock(&self.history);
+        self.menu
+            .sync_recent(history.revision(), || history.recent(menu::RECENT_BOOKS));
     }
 
     /// ファイルを開く要求の振り分け:
@@ -522,6 +639,8 @@ impl Viewer {
             history,
             recorded: None,
             toast: None,
+            commands: Vec::new(),
+            menu_state_sent: None,
         }
     }
 
@@ -655,13 +774,33 @@ impl Viewer {
         }
     }
 
+    /// メニューの操作を受け取る。次の描画で処理する。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn queue(&mut self, command: ViewCommand) {
+        self.commands.push(command);
+        self.ctx.request_repaint_of(self.viewport_id);
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn menu_state(&self) -> MenuState {
+        MenuState {
+            settings: self.settings,
+            loupe: self.book.as_ref().is_some_and(|b| b.loupe),
+            has_book: self.book.is_some(),
+        }
+    }
+
     fn handle_input(&mut self, ui: &egui::Ui, rect: Rect) {
+        let commands = std::mem::take(&mut self.commands);
         // ダイアログの入力中は、数字や Backspace / Esc をページ送りなどに使わない。
         if self.jump.is_some() {
             return;
         }
         let rtl = self.settings.rtl;
-        let keys = ui.input(|i| Keys::read(i, rtl));
+        let mut keys = ui.input(|i| Keys::read(i, rtl));
+        for command in commands {
+            keys.apply(command);
+        }
 
         if keys.open_jump && self.book.is_some() {
             self.jump = Some(JumpDialog {
@@ -849,6 +988,16 @@ impl Viewer {
 
         self.show_jump_dialog(ui);
         self.remember();
+
+        // 前面のウィンドウの状態が変わったら、メニューのチェックを合わせるためにルートの logic を起こす。
+        let state = ui
+            .input(|i| i.viewport().focused == Some(true))
+            .then(|| self.menu_state());
+        if state.is_some() && state != self.menu_state_sent && self.viewport_id != ViewportId::ROOT
+        {
+            request_root_pass(&self.ctx);
+        }
+        self.menu_state_sent = state;
     }
 
     /// 表示中の本のページと設定が変わっていれば `history` に記録する（保存は `App::save` で）。
@@ -976,6 +1125,8 @@ impl eframe::App for ViewerApp {
             self.route_open(ctx, path, OpenOrigin::Drop(id));
         }
         self.root.poll_open();
+        #[cfg(target_os = "macos")]
+        self.handle_menu(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1697,6 +1848,8 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 
 mod controls;
 mod history;
+#[cfg(target_os = "macos")]
+mod menu;
 mod toast;
 mod view;
 

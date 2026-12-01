@@ -18,6 +18,15 @@ const IMAGE_EXTS: &[&str] = &[
 const ARCHIVE_EXTS: &[&str] = &["zip", "cbz"];
 const RAR_EXTS: &[&str] = &["rar", "cbr"];
 const RAR_CACHE_PAGES: usize = 8;
+
+/// 開けるファイルの拡張子（ファイルを開くダイアログの絞り込みに使う）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn openable_extensions() -> impl Iterator<Item = &'static str> {
+    [IMAGE_EXTS, ARCHIVE_EXTS, RAR_EXTS]
+        .into_iter()
+        .flatten()
+        .copied()
+}
 const MAX_RAR_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RAR_IMAGE_BYTES: u64 = MAX_RAR_CACHE_BYTES;
 

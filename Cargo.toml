@@ -49,6 +49,19 @@ log = "0.4"
 env_logger = "0.11"
 macos-open-documents = { path = "crates/macos-open-documents" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# メニューバー（src/menu.rs）。Windows はウィンドウハンドルを渡す unsafe な初期化が要るので、まだ使わない。
+muda = { version = "0.22", default-features = false }
+# File > Open… のダイアログ
+rfd = { version = "0.18", default-features = false }
+# ウィンドウのタブ（View メニューの Show Tab Bar など）を無効にする。winit と同じバージョン。
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSResponder",
+    "NSWindow",
+] }
+
 [dev-dependencies]
 # ウィンドウを出さずに Viewer を動かすテスト（src/app/ui_tests.rs）
 egui_kittest = "0.37"
