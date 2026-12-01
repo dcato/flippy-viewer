@@ -156,6 +156,8 @@ UI の操作の流れは `src/app/ui_tests.rs`（`egui_kittest`）で、ウィ�
 
 実際に起動しての動作確認（キー送信・ウィンドウタイトル・スクリーンショット）は、プロジェクトのスキル
 `verify-app`（[.claude/skills/verify-app/SKILL.md](.claude/skills/verify-app/SKILL.md)）で行う。macOS のみ。
+手元の作業とぶつけずに確認したい場合や、まっさらな macOS で配布を確かめる場合は、Tart の VM を使う
+（[docs/tart-vm.md](docs/tart-vm.md)）。性能の測定は VM では行わない。
 
 ## ロードマップ（優先順。上から順に、頼まれたものだけ実装する）
 
