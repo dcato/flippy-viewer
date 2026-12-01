@@ -13,7 +13,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use super::controls::SCRUBBER_LABEL;
-use super::{PREFETCH, Settings, Viewer};
+use super::view::Zoom;
+use super::{Layout, PREFETCH, Settings, Viewer};
 
 /// 見開きが並ぶ横長のウィンドウ（論理 pt）。
 const WIDE: Vec2 = Vec2::new(1600.0, 1000.0);
@@ -694,6 +695,234 @@ fn controls_follow_the_window_when_it_is_resized() {
         (after - expected).length() < 5.0,
         "after resize the panel is at {after:?}, expected about {expected:?}"
     );
+}
+
+// ---- ズームとスクロール ----
+
+fn zoom(harness: &TestHarness) -> Zoom {
+    viewer(harness).settings.zoom
+}
+
+fn pan(harness: &TestHarness) -> Vec2 {
+    viewer(harness).book.as_ref().expect("book").pan
+}
+
+fn layout(harness: &TestHarness) -> Layout {
+    viewer(harness)
+        .book
+        .as_ref()
+        .and_then(|b| b.layout)
+        .expect("layout")
+}
+
+fn close(a: Vec2, b: Vec2) -> bool {
+    (a - b).length() < 1.0
+}
+
+/// ズームを変えたあと、新しい大きさでのデコード（デバウンス後）が終わるまで待つ。
+/// （キーを押したフレームで、新しい大きさが `pending_target` に入っている）
+fn settle_zoom(harness: &mut TestHarness) {
+    wait_until(harness, "the zoomed target", |v| {
+        v.book.as_ref().is_some_and(|b| b.pending_target.is_none())
+    });
+    settle(harness);
+}
+
+#[test]
+fn fit_width_scrolls_down_with_space_before_turning_the_page() {
+    // 横長のウィンドウに縦長のページ（300x450）: 幅合わせにすると縦にはみ出す。
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, WIDE);
+    press(&mut h, Key::W);
+    settle_zoom(&mut h);
+    assert_eq!(zoom(&h), Zoom::FitWidth);
+    let view = layout(&h).view.size();
+    let content = Vec2::new(view.x, view.x * PAGE_H as f32 / PAGE_W as f32);
+    assert!(close(layout(&h).content, content), "{:?}", layout(&h));
+    let top = (content.y - view.y) / 2.0;
+    // 上端から読み始める
+    assert!(close(pan(&h), Vec2::new(0.0, top)), "{:?}", pan(&h));
+
+    // Space は表示領域の高さの 85% ずつ下へ。下端まで来たら次のページの上端へ。
+    let mut expected = top;
+    while expected > -top {
+        press(&mut h, Key::Space);
+        expected = (expected - view.y * 0.85).max(-top);
+        assert!(close(pan(&h), Vec2::new(0.0, expected)), "{:?}", pan(&h));
+        assert_eq!(shown(&h), "1");
+    }
+    press(&mut h, Key::Space);
+    assert_eq!(shown(&h), "2");
+    assert!(close(pan(&h), Vec2::new(0.0, top)), "{:?}", pan(&h));
+
+    // ↑ で上端から戻ると、前のページの下端に出る。
+    press(&mut h, Key::ArrowUp);
+    assert_eq!(shown(&h), "1");
+    assert!(close(pan(&h), Vec2::new(0.0, -top)), "{:?}", pan(&h));
+    // ← / → はスクロールせずにページを送る。
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(shown(&h), "2");
+    assert!(close(pan(&h), Vec2::new(0.0, top)), "{:?}", pan(&h));
+}
+
+#[test]
+fn zoom_keys_step_and_return_to_fit() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+    assert_eq!(zoom(&h), Zoom::Fit);
+    press(&mut h, Key::Equals);
+    assert_eq!(zoom(&h), Zoom::Scale(1.25));
+    press(&mut h, Key::Plus);
+    assert_eq!(zoom(&h), Zoom::Scale(1.5625));
+    press(&mut h, Key::Minus);
+    assert_eq!(zoom(&h), Zoom::Scale(1.25));
+    // Fit より小さくはしない
+    press(&mut h, Key::Minus);
+    assert_eq!(zoom(&h), Zoom::Fit);
+    press(&mut h, Key::Minus);
+    assert_eq!(zoom(&h), Zoom::Fit);
+
+    press(&mut h, Key::Plus);
+    press(&mut h, Key::Num0);
+    assert_eq!(zoom(&h), Zoom::Fit);
+    // W / H はもう一度押すと Fit に戻る
+    press(&mut h, Key::W);
+    assert_eq!(zoom(&h), Zoom::FitWidth);
+    press(&mut h, Key::H);
+    assert_eq!(zoom(&h), Zoom::FitHeight);
+    press(&mut h, Key::H);
+    assert_eq!(zoom(&h), Zoom::Fit);
+    // 修飾キー付きの + は egui の UI の拡大縮小用なので、ページのズームにはしない。
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+    h.step();
+    assert_eq!(zoom(&h), Zoom::Fit);
+}
+
+#[test]
+fn zoomed_pages_are_decoded_again_at_the_new_size() {
+    // 元画像（300x450）より小さいウィンドウで、拡大すると元画像に近い大きさで作り直す。
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, Vec2::new(200.0, 200.0));
+    let width = |h: &TestHarness| {
+        let book = viewer(h).book.as_ref().expect("book");
+        book.textures.peek(&0).expect("texture").tex.size()[0]
+    };
+    let before = width(&h);
+    press(&mut h, Key::Plus);
+    press(&mut h, Key::Plus);
+    settle_zoom(&mut h);
+    assert!(width(&h) > before, "{} -> {}", before, width(&h));
+}
+
+#[test]
+fn dragging_pans_a_zoomed_page_and_clicking_still_turns_it() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, WIDE);
+    press(&mut h, Key::W);
+    settle_zoom(&mut h);
+    let start = pan(&h);
+    let grab = Pos2::new(400.0, 300.0);
+    h.hover_at(grab);
+    h.step();
+    h.drag_at(grab);
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(grab + Vec2::new(0.0, -75.0 * i as f32));
+        h.step();
+    }
+    h.drop_at(grab + Vec2::new(0.0, -300.0));
+    h.step();
+    assert!(
+        close(pan(&h), start + Vec2::new(0.0, -300.0)),
+        "{:?}",
+        pan(&h)
+    );
+    assert_eq!(shown(&h), "1", "a drag must not turn the page");
+
+    // 動かさずにクリックすれば、これまでどおりページ送り（右綴じなので左半分で次へ）。
+    h.hover_at(grab);
+    h.step();
+    h.drag_at(grab);
+    h.step();
+    h.drop_at(grab);
+    h.step();
+    settle(&mut h);
+    assert_eq!(shown(&h), "2");
+}
+
+#[test]
+fn zoomed_pages_open_at_the_top_of_the_reading_start_side() {
+    for rtl in [true, false] {
+        let (_dir, book) = temp_book(4, None, rtl);
+        let mut h = launch(&book, TALL);
+        if !rtl {
+            press(&mut h, Key::R);
+        }
+        press(&mut h, Key::Plus);
+        press(&mut h, Key::Plus);
+        // 次のページを開くと、右綴じなら右上、左綴じなら左上から見せる。
+        // （拡大中の Space はまずスクロールするので、← / → でページを送る）
+        press(&mut h, if rtl { Key::ArrowLeft } else { Key::ArrowRight });
+        assert_eq!(shown(&h), "2");
+        let l = layout(&h);
+        let lim = (l.content - l.view.size()) * 0.5;
+        assert!(lim.x > 0.0 && lim.y > 0.0, "{l:?}");
+        let expected = Vec2::new(if rtl { -lim.x } else { lim.x }, lim.y);
+        assert!(close(pan(&h), expected), "rtl={rtl}: {:?}", pan(&h));
+    }
+}
+
+#[test]
+fn pinch_zooms_around_the_pointer() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+    let anchor = Pos2::new(300.0, 400.0);
+    // ページ上でのアンカーの位置（ページ全体の中心からの、倍率 1 での位置）
+    let on_page = |h: &TestHarness| {
+        let l = layout(h);
+        (anchor - l.view.center() - pan(h)) / l.scale
+    };
+    let before = on_page(&h);
+    h.hover_at(anchor);
+    h.step();
+    h.event(egui::Event::Zoom(2.0));
+    h.step();
+    h.step();
+    assert_eq!(zoom(&h), Zoom::Scale(2.0));
+    assert!(
+        close(on_page(&h), before),
+        "{:?} vs {:?}",
+        on_page(&h),
+        before
+    );
+}
+
+#[test]
+fn mouse_wheel_scrolls_a_zoomed_page() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, WIDE);
+    press(&mut h, Key::W);
+    settle_zoom(&mut h);
+    let start = pan(&h);
+    h.hover_at(Pos2::new(400.0, 300.0));
+    h.step();
+    // 下へスクロール（内容が上へ動く）
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    for _ in 0..60 {
+        h.step();
+    }
+    let moved = pan(&h) - start;
+    assert!(
+        (moved.y + 200.0).abs() < 5.0 && moved.x.abs() < 1.0,
+        "{moved:?}"
+    );
+    assert_eq!(shown(&h), "1");
 }
 
 // ---- 手元のサンプルの本（samples/ にある場合だけ。docs/spread-detection.md を参照） ----

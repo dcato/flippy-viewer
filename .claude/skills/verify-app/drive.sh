@@ -61,7 +61,7 @@ send_key() {
     esac
     if [[ -n "$code" ]]; then
         osascript -e "tell application \"System Events\" to key code $code$mod"
-    elif [[ "$k" =~ ^[a-z]$ ]]; then
+    elif [[ "$k" =~ ^[a-z0-9]$ || "$k" == "+" || "$k" == "-" || "$k" == "=" ]]; then
         osascript -e "tell application \"System Events\" to keystroke \"$k\"$mod"
     else
         echo "error: 不明なキー: $1" >&2

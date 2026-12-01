@@ -12,8 +12,7 @@ pub struct Decoded {
     /// [幅, 高さ]（ピクセル）
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
-    /// 元画像のサイズ。ズーム時の再生成などに使う。
-    #[allow(dead_code)]
+    /// 元画像のサイズ（ズーム率の表示に使う）
     pub source_size: [u32; 2],
     /// 見開きの判定に使う、元画像の左右の端のプロファイル（作れなければ None）。
     pub edges: Option<EdgeProfile>,
@@ -31,6 +30,12 @@ fn register_extra_decoders() {
 /// デコードを許す最大ピクセル数。`image` の既定のメモリ上限（512MiB）を RGBA8 に換算した値に合わせる。
 /// それを超える JPEG / PNG / JXL などは `image` 側が "Memory limit exceeded" で断る。
 const MAX_DECODE_PIXELS: u64 = 512 * 1024 * 1024 / 4;
+
+/// 縮小後の画像（= 1 枚のテクスチャ）の最大ピクセル数。RGBA8 で約 100MB（4000x6000 がちょうど入る）。
+/// 通常の表示では画面の大きさまで縮めるので届かないが、大きく拡大したときに元画像のまま GPU に
+/// 送らないようにする（テクスチャはウィンドウごとに `TEXTURE_CACHE` 枚まで持つ）。
+/// 上限で縮めた分は GPU が拡大して表示する。
+const MAX_OUTPUT_PIXELS: u64 = 24_000_000;
 
 /// 形式を判定して RGBA8 にデコードする。
 fn decode_rgba8(bytes: &[u8]) -> Result<image::RgbaImage> {
@@ -105,6 +110,7 @@ pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
 
     let scale = (max[0] as f64 / w as f64)
         .min(max[1] as f64 / h as f64)
+        .min((MAX_OUTPUT_PIXELS as f64 / (w as f64 * h as f64)).sqrt())
         .min(1.0);
 
     if scale >= 0.999 {
@@ -140,7 +146,7 @@ pub fn decode_fit(bytes: &[u8], max: [u32; 2]) -> Result<Decoded> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_fit;
+    use super::{MAX_OUTPUT_PIXELS, decode_fit};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::{Path, PathBuf};
     use std::time::Instant;
@@ -156,6 +162,22 @@ mod tests {
                 out.push(path);
             }
         }
+    }
+
+    #[test]
+    fn large_zoom_targets_are_capped_by_the_pixel_limit() {
+        // 2500 万画素の画像を、拡大用の大きな枠でデコードしても、上限まで縮める（縦横比は保つ）。
+        let img = image::RgbImage::from_pixel(5000, 5000, image::Rgb([200, 120, 40]));
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode");
+        let d = decode_fit(&png, [16384, 16384]).expect("decode");
+        let pixels = (d.size[0] * d.size[1]) as u64;
+        // 縦横をピクセルに丸める分（1 行・1 列ぶん）は超えうる。
+        assert!(pixels <= MAX_OUTPUT_PIXELS + 2 * 5000, "{:?}", d.size);
+        assert!(pixels > MAX_OUTPUT_PIXELS * 99 / 100, "{:?}", d.size);
+        assert_eq!(d.size[0], d.size[1]);
+        assert_eq!(d.source_size, [5000, 5000]);
     }
 
     /// 手元のサンプル画像で、デコード時間と「落ちない」ことを確認する（通常の `cargo test` では動かない）。

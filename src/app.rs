@@ -21,6 +21,8 @@ use crate::macos_open_files::DockOpenFiles;
 use crate::source::{self, PageSource};
 use crate::spread::{self, EdgeProfile};
 
+use view::Zoom;
+
 /// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。ウィンドウごと。メモリと相談して調整。
 const TEXTURE_CACHE: usize = 8;
 /// 先読みするページ（現在ページからの相対位置、優先順）。
@@ -137,6 +139,8 @@ struct Settings {
     spread_mode: bool,
     /// マウス操作用のコントロールパネル（C キーで切り替え）
     show_controls: bool,
+    /// ズーム（W / H / 0 / + / - キー、ピンチ）。ページを移っても保つ。
+    zoom: Zoom,
 }
 
 impl Default for Settings {
@@ -146,6 +150,7 @@ impl Default for Settings {
             show_info: true,
             spread_mode: false,
             show_controls: true,
+            zoom: Zoom::Fit,
         }
     }
 }
@@ -193,19 +198,122 @@ struct Book {
     spread_mode: bool,
     /// 見開きの判定用の、ページの端のプロファイル。小さい（1 ページ数 KB）ので本を閉じるまで持つ。
     edges: HashMap<usize, EdgeProfile>,
+    /// スクロール位置（[`view`] を参照）。ページが変わると、そのページの読み始めの位置に戻す。
+    pan: Vec2,
+    /// `pan` がどのページのためのものか。`page` と違えば、次の描画で読み始めの位置に置き直す。
+    pan_for: Option<usize>,
+    /// 次にページを置き直すとき、読み終わりの位置（下端）に置く（↑ で前のページへ戻ったとき）。
+    land_at_end: bool,
+    /// 直前の描画での配置。キー入力（Space でのスクロールなど）は、これを見て判断する。
+    layout: Option<Layout>,
+}
+
+/// 描画したときのページ全体の配置。
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    /// Fit の配置に掛けた倍率
+    scale: f32,
+    /// ページ全体（見開きなら 2 ページ）の、表示上の大きさ（論理 pt）
+    content: Vec2,
+    /// 表示領域
+    view: Rect,
+    /// 表示中の（見開きなら最初の）ページの、元画像に対する表示倍率（物理ピクセル比）
+    actual: Option<f32>,
 }
 
 struct PageTex {
     tex: TextureHandle,
     target: [u32; 2],
+    /// 元画像の大きさ（ズーム率の表示に使う）
+    source_size: [u32; 2],
 }
 
-/// ページ表示領域でのクリック。
+/// ページ表示領域でのクリックやジェスチャー。
 struct PageClicks {
     /// 左クリックの位置（ページ送り）
     primary: Option<Pos2>,
     /// 右クリック（ルーペの切り替え）
     secondary: bool,
+    /// ピンチ / ⌘ + ホイール（Windows は Ctrl）でのズーム: (倍率の変化, 中心にする位置)
+    zoom: Option<(f32, Pos2)>,
+}
+
+/// 1 フレーム分のキー入力。
+#[derive(Default)]
+struct Keys {
+    open_jump: bool,
+    toggle_loupe: bool,
+    /// ← / → でのページ送り（右綴じなら ← が次）
+    next: bool,
+    prev: bool,
+    /// Shift + ← / →
+    shift_next: bool,
+    shift_prev: bool,
+    /// Ctrl + ← / →
+    skip_next: bool,
+    skip_prev: bool,
+    /// Space / PageDown / ↓（はみ出していればスクロール、そうでなければ次のページ）
+    scroll_forward: bool,
+    /// PageUp / Backspace / ↑
+    scroll_backward: bool,
+    first: bool,
+    last: bool,
+    toggle_fs: bool,
+    exit_fs: bool,
+    toggle_rtl: bool,
+    toggle_info: bool,
+    toggle_spread: bool,
+    toggle_controls: bool,
+    zoom_in: bool,
+    zoom_out: bool,
+    zoom_fit: bool,
+    fit_width: bool,
+    fit_height: bool,
+    fullscreen: bool,
+}
+
+impl Keys {
+    fn read(i: &egui::InputState, rtl: bool) -> Self {
+        let right = i.key_pressed(Key::ArrowRight);
+        let left = i.key_pressed(Key::ArrowLeft);
+        let (r_next, r_prev) = if rtl { (left, right) } else { (right, left) };
+        let shift = i.modifiers.shift;
+        // Ctrl + ← / → は 10 ページ。通常のページ送りとしては扱わない。
+        let ctrl = i.modifiers.ctrl;
+        let (step_next, step_prev) = (r_next && !ctrl, r_prev && !ctrl);
+        // ⌘ / Ctrl 付きの + / - / 0 は egui が UI の拡大縮小に使うので、ここでは修飾キーなしだけを見る。
+        let plain = !i.modifiers.command && !i.modifiers.ctrl;
+        Self {
+            open_jump: i.key_pressed(Key::J),
+            toggle_loupe: i.key_pressed(Key::L),
+            next: step_next && !shift,
+            prev: step_prev && !shift,
+            shift_next: step_next && shift,
+            shift_prev: step_prev && shift,
+            skip_next: r_next && ctrl,
+            skip_prev: r_prev && ctrl,
+            scroll_forward: i.key_pressed(Key::Space)
+                || i.key_pressed(Key::PageDown)
+                || i.key_pressed(Key::ArrowDown),
+            scroll_backward: i.key_pressed(Key::PageUp)
+                || i.key_pressed(Key::Backspace)
+                || i.key_pressed(Key::ArrowUp),
+            first: i.key_pressed(Key::Home),
+            last: i.key_pressed(Key::End),
+            toggle_fs: i.key_pressed(Key::F) || i.key_pressed(Key::F11),
+            exit_fs: i.key_pressed(Key::Escape),
+            toggle_rtl: i.key_pressed(Key::R),
+            toggle_info: i.key_pressed(Key::I),
+            toggle_spread: i.key_pressed(Key::D),
+            toggle_controls: i.key_pressed(Key::C),
+            zoom_in: plain && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
+            zoom_out: plain && i.key_pressed(Key::Minus),
+            zoom_fit: plain && i.key_pressed(Key::Num0),
+            fit_width: i.key_pressed(Key::W),
+            fit_height: i.key_pressed(Key::H),
+            fullscreen: i.viewport().fullscreen.unwrap_or(false),
+        }
+    }
 }
 
 impl ViewerApp {
@@ -492,6 +600,10 @@ impl Viewer {
                     title_sent_for: None,
                     spread_mode: self.settings.spread_mode,
                     edges: HashMap::new(),
+                    pan: Vec2::ZERO,
+                    pan_for: None,
+                    land_at_end: false,
+                    layout: None,
                 });
             }
             Err(error) => {
@@ -506,90 +618,38 @@ impl Viewer {
         if self.jump.is_some() {
             return;
         }
-        let (
-            open_jump,
-            toggle_loupe,
-            next,
-            prev,
-            shift_next,
-            shift_prev,
-            skip_next,
-            skip_prev,
-            first,
-            last,
-            toggle_fs,
-            exit_fs,
-            toggle_rtl,
-            toggle_info,
-            toggle_spread,
-            toggle_controls,
-            fullscreen,
-        ) = ui.input(|i| {
-            let right = i.key_pressed(Key::ArrowRight);
-            let left = i.key_pressed(Key::ArrowLeft);
-            let fwd = i.key_pressed(Key::Space)
-                || i.key_pressed(Key::PageDown)
-                || i.key_pressed(Key::ArrowDown);
-            let back = i.key_pressed(Key::PageUp)
-                || i.key_pressed(Key::Backspace)
-                || i.key_pressed(Key::ArrowUp);
-            let (r_next, r_prev) = if self.settings.rtl {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            let shift = i.modifiers.shift;
-            // Ctrl + ← / → は 10 ページ。通常のページ送りとしては扱わない。
-            let ctrl = i.modifiers.ctrl;
-            let (step_next, step_prev) = (r_next && !ctrl, r_prev && !ctrl);
-            (
-                i.key_pressed(Key::J),
-                i.key_pressed(Key::L),
-                step_next || fwd,
-                step_prev || back,
-                step_next && shift,
-                step_prev && shift,
-                r_next && ctrl,
-                r_prev && ctrl,
-                i.key_pressed(Key::Home),
-                i.key_pressed(Key::End),
-                i.key_pressed(Key::F) || i.key_pressed(Key::F11),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::R),
-                i.key_pressed(Key::I),
-                i.key_pressed(Key::D),
-                i.key_pressed(Key::C),
-                i.viewport().fullscreen.unwrap_or(false),
-            )
-        });
+        let rtl = self.settings.rtl;
+        let keys = ui.input(|i| Keys::read(i, rtl));
 
-        if open_jump && self.book.is_some() {
+        if keys.open_jump && self.book.is_some() {
             self.jump = Some(JumpDialog {
                 focus_pending: true,
                 ..JumpDialog::default()
             });
             return;
         }
-        if toggle_loupe && let Some(book) = &mut self.book {
+        if keys.toggle_loupe
+            && let Some(book) = &mut self.book
+        {
             book.toggle_loupe();
         }
-        if toggle_fs {
+        if keys.toggle_fs {
             ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
-        } else if exit_fs && fullscreen {
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!keys.fullscreen));
+        } else if keys.exit_fs && keys.fullscreen {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
-        if toggle_rtl {
+        if keys.toggle_rtl {
             self.settings.rtl = !self.settings.rtl;
         }
-        if toggle_info {
+        if keys.toggle_info {
             self.settings.show_info = !self.settings.show_info;
         }
-        if toggle_controls {
+        if keys.toggle_controls {
             self.settings.show_controls = !self.settings.show_controls;
         }
-        if toggle_spread {
+        if keys.toggle_spread {
             self.settings.spread_mode = !self.settings.spread_mode;
             if let Some(book) = &mut self.book {
                 book.spread_mode = self.settings.spread_mode;
@@ -601,22 +661,56 @@ impl Viewer {
             }
         }
 
-        if let Some(book) = &mut self.book {
-            let ppp = ui.ctx().pixels_per_point();
-            let rtl = self.settings.rtl;
-            let navs = [
-                (next && !shift_next).then_some(Nav::Next),
-                shift_next.then_some(Nav::ShiftNext),
-                (prev && !shift_prev).then_some(Nav::Prev),
-                shift_prev.then_some(Nav::ShiftPrev),
-                skip_next.then_some(Nav::SkipNext),
-                skip_prev.then_some(Nav::SkipPrev),
-                first.then_some(Nav::First),
-                last.then_some(Nav::Last),
-            ];
-            for nav in navs.into_iter().flatten() {
-                book.navigate(nav, rect, ppp, rtl);
+        // ---- ズーム
+        let current = self.book.as_ref().map_or(1.0, Book::current_scale);
+        let toggle = |zoom: Zoom, mode: Zoom| if zoom == mode { Zoom::Fit } else { mode };
+        let new_zoom = if keys.zoom_fit {
+            Some(Zoom::Fit)
+        } else if keys.fit_width {
+            Some(toggle(self.settings.zoom, Zoom::FitWidth))
+        } else if keys.fit_height {
+            Some(toggle(self.settings.zoom, Zoom::FitHeight))
+        } else if keys.zoom_in {
+            Some(Zoom::scaled_by(current, view::ZOOM_STEP))
+        } else if keys.zoom_out {
+            Some(Zoom::scaled_by(current, 1.0 / view::ZOOM_STEP))
+        } else {
+            None
+        };
+        if let Some(new) = new_zoom {
+            match &mut self.book {
+                Some(book) => book.set_zoom(&mut self.settings.zoom, new, None),
+                None => self.settings.zoom = new,
             }
+        }
+
+        let Some(book) = &mut self.book else {
+            return;
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let rtl = self.settings.rtl;
+        // Space / ↓ / ↑ は、はみ出していればまずスクロールし、端まで来てからページを移る。
+        if keys.scroll_forward && !book.scroll_page(true, rtl) {
+            book.navigate(Nav::Next, rect, ppp, rtl);
+        }
+        if keys.scroll_backward && !book.scroll_page(false, rtl) {
+            let before = book.page;
+            book.navigate(Nav::Prev, rect, ppp, rtl);
+            // 前のページは読み終わりの位置（下端）から見せる。
+            book.land_at_end = book.page != before;
+        }
+        let navs = [
+            keys.next.then_some(Nav::Next),
+            keys.shift_next.then_some(Nav::ShiftNext),
+            keys.prev.then_some(Nav::Prev),
+            keys.shift_prev.then_some(Nav::ShiftPrev),
+            keys.skip_next.then_some(Nav::SkipNext),
+            keys.skip_prev.then_some(Nav::SkipPrev),
+            keys.first.then_some(Nav::First),
+            keys.last.then_some(Nav::Last),
+        ];
+        for nav in navs.into_iter().flatten() {
+            book.navigate(nav, rect, ppp, rtl);
         }
     }
 
@@ -640,13 +734,20 @@ impl Viewer {
                 let rtl = self.settings.rtl;
                 let show_info = self.settings.show_info;
                 let show_controls = self.settings.show_controls;
+                let zoom = self.settings.zoom;
                 let error = self.error.clone();
                 match self.book.as_mut() {
                     None => draw_empty(ui, rect, error.as_deref(), self.open_rx.is_some()),
                     Some(book) => {
-                        let clicks = book.update(ui, rect, rtl);
+                        let clicks = book.update(ui, rect, rtl, zoom);
                         if clicks.secondary && self.jump.is_none() {
                             book.toggle_loupe();
+                        }
+                        if let Some((factor, anchor)) = clicks.zoom.filter(|_| self.jump.is_none())
+                        {
+                            let new = Zoom::scaled_by(book.current_scale(), factor);
+                            book.set_zoom(&mut self.settings.zoom, new, Some(anchor));
+                            ui.ctx().request_repaint();
                         }
                         let ppp = ui.ctx().pixels_per_point();
                         if let Some(pos) = clicks.primary.filter(|_| self.jump.is_none()) {
@@ -661,7 +762,7 @@ impl Viewer {
                         }
                         let spread_pair = book.spread_pair(rect, ppp);
                         if show_info {
-                            draw_info(ui, rect, book, rtl, spread_pair.is_some());
+                            draw_info(ui, rect, book, rtl, spread_pair.is_some(), zoom);
                         }
                         if show_controls
                             && let Some(nav) = controls::show(
@@ -808,7 +909,7 @@ impl eframe::App for ViewerApp {
 
 impl Book {
     /// 結果の取り込み → サイズ追従 → 先読み計画 → 描画。クリック位置を返す。
-    fn update(&mut self, ui: &mut egui::Ui, rect: Rect, rtl: bool) -> PageClicks {
+    fn update(&mut self, ui: &mut egui::Ui, rect: Rect, rtl: bool, zoom: Zoom) -> PageClicks {
         let (now, max_texture_side) = ui.input(|i| (i.time, i.max_texture_side));
         let ppp = ui.ctx().pixels_per_point();
 
@@ -836,6 +937,7 @@ impl Book {
                         PageTex {
                             tex,
                             target: done.job.target,
+                            source_size: img.source_size,
                         },
                     );
                 }
@@ -860,6 +962,7 @@ impl Book {
                         PageTex {
                             tex,
                             target: done.job.target,
+                            source_size: img.source_size,
                         },
                         |&page| in_prefetch_window(current, page),
                     );
@@ -871,11 +974,13 @@ impl Book {
             }
         }
 
-        // ---- 2. 表示領域の物理ピクセルサイズに追従（デバウンス付き）
-        let want = [
+        // ---- 2. 表示領域の物理ピクセルサイズとズームに追従（デバウンス付き）
+        //      ズームを変えている間は今のテクスチャを拡縮して見せ、止まってから作り直す。
+        let view_px = [
             (rect.width() * ppp).round().max(1.0) as u32,
             (rect.height() * ppp).round().max(1.0) as u32,
         ];
+        let want = zoom.decode_box(view_px, u32::try_from(max_texture_side).unwrap_or(u32::MAX));
         if self.target == [0, 0] {
             self.target = want; // 初回は即決定
         } else if want != self.target {
@@ -975,8 +1080,9 @@ impl Book {
         }
 
         // ---- 5. 描画（古いサイズのテクスチャでも、新しいものが来るまではそれを拡縮して出す）
-        let response = ui.allocate_rect(rect, Sense::click());
-        let placed = self.place_pages(rect, ppp, rtl, spread_pair);
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let fit = self.place_pages(rect, ppp, rtl, spread_pair);
+        let placed = self.apply_view(ui, &response, fit, rect, ppp, rtl, zoom);
         for &(page, dest) in &placed {
             if let Some(pt) = self.textures.get(&page) {
                 ui.painter().image(
@@ -1025,12 +1131,130 @@ impl Book {
             }
         }
 
+        // ピンチ / ⌘ + ホイール（egui がまとめて zoom_delta にする）。倍率の変更は呼び出し側が行う。
+        let zoom_delta = ui.input(|i| i.zoom_delta());
+        let zoom_gesture = response
+            .hover_pos()
+            .filter(|_| (zoom_delta - 1.0).abs() > 1e-4)
+            .map(|pos| (zoom_delta, pos));
+
         PageClicks {
             primary: response
                 .clicked()
                 .then(|| response.interact_pointer_pos())
                 .flatten(),
             secondary: response.secondary_clicked(),
+            zoom: zoom_gesture,
+        }
+    }
+
+    /// Fit で配置したページに、ズームの倍率とスクロール位置を反映する。
+    /// マウスのドラッグとホイール（トラックパッドの 2 本指）でのスクロールもここで受ける。
+    #[allow(clippy::too_many_arguments)]
+    fn apply_view(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        fit: Vec<(usize, Rect)>,
+        rect: Rect,
+        ppp: f32,
+        rtl: bool,
+        zoom: Zoom,
+    ) -> Vec<(usize, Rect)> {
+        let Some(content_fit) = fit.iter().map(|&(_, r)| r).reduce(|a, b| a.union(b)) else {
+            return fit; // テクスチャがまだ無い
+        };
+        let scale = zoom.scale(rect.size(), content_fit.size());
+        let content = content_fit.size() * scale;
+        let view_size = rect.size();
+
+        if self.pan_for != Some(self.page) {
+            self.pan = view::start_pan(content, view_size, rtl, self.land_at_end);
+            self.pan_for = Some(self.page);
+            self.land_at_end = false;
+        }
+        let overflows = view::overflows(content, view_size);
+        if overflows {
+            if response.dragged() {
+                self.pan += response.drag_delta();
+            }
+            if response.hovered() {
+                self.pan += ui.input(|i| i.smooth_scroll_delta);
+            }
+            if !self.loupe && (response.hovered() || response.dragged()) {
+                ui.ctx().set_cursor_icon(if response.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+        }
+        self.pan = view::clamp_pan(self.pan, content, view_size);
+
+        let center = rect.center() + self.pan;
+        let placed: Vec<(usize, Rect)> = fit
+            .into_iter()
+            .map(|(page, r)| {
+                let at = center + (r.center() - content_fit.center()) * scale;
+                (page, Rect::from_center_size(at, r.size() * scale))
+            })
+            .collect();
+        // 元画像に対する表示倍率（情報表示用）。見開きなら最初のページで代表させる。
+        let actual = placed
+            .iter()
+            .find(|&&(page, _)| page == self.page)
+            .and_then(|&(page, dest)| {
+                let source = self.textures.peek(&page)?.source_size;
+                (source[0] > 0).then(|| dest.width() * ppp / source[0] as f32)
+            });
+        self.layout = Some(Layout {
+            scale,
+            content,
+            view: rect,
+            actual,
+        });
+        placed
+    }
+
+    /// ズームを変える。`anchor`（画面上の位置）の下にある絵が動かないようにパンを合わせる。
+    /// Fit / 幅合わせ / 高さ合わせへの切り替えは、読み始めの位置に戻す。
+    fn set_zoom(&mut self, zoom: &mut Zoom, new: Zoom, anchor: Option<Pos2>) {
+        if *zoom == new {
+            return;
+        }
+        match (new, self.layout) {
+            (Zoom::Scale(s), Some(layout)) if layout.scale > 0.0 => {
+                let anchor = anchor.unwrap_or(layout.view.center()) - layout.view.center();
+                self.pan = view::zoom_pan(self.pan, anchor, s / layout.scale);
+            }
+            (Zoom::Scale(_), None) => {}
+            _ => self.pan_for = None,
+        }
+        *zoom = new;
+    }
+
+    /// 今の倍率（Fit に対する）。まだ描いていなければ 1。
+    fn current_scale(&self) -> f32 {
+        self.layout.map_or(1.0, |l| l.scale)
+    }
+
+    /// Space / ↓ のスクロール。スクロールできれば true（できなければ呼び出し側が次のページへ）。
+    fn scroll_page(&mut self, forward: bool, rtl: bool) -> bool {
+        let Some(layout) = self.layout else {
+            return false;
+        };
+        let view_size = layout.view.size();
+        let next = if forward {
+            view::scroll_forward(self.pan, layout.content, view_size, rtl)
+        } else {
+            view::scroll_backward(self.pan, layout.content, view_size, rtl)
+        };
+        match next {
+            Some(pan) => {
+                self.pan = pan;
+                true
+            }
+            None => false,
         }
     }
 
@@ -1337,7 +1561,7 @@ fn draw_empty(ui: &mut egui::Ui, rect: Rect, error: Option<&str>, loading: bool)
     );
 }
 
-fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool) {
+fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool, zoom: Zoom) {
     let name = if spread {
         let (left_page, right_page) = if rtl {
             (book.page + 1, book.page)
@@ -1357,13 +1581,19 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
     } else {
         (book.page + 1).to_string()
     };
+    // ズーム: モードと、元画像に対する表示倍率（例: "WIDTH 87%"）
+    let zoom_text = match book.layout.and_then(|l| l.actual) {
+        Some(actual) => format!("{} {:.0}%", zoom.label(), actual * 100.0),
+        None => zoom.label().to_owned(),
+    };
     let text = format!(
-        "{}  {}/{}  [{}] [{}]",
+        "{}  {}/{}  [{}] [{}] [{}]",
         name,
         page_range,
         book.source.len(),
         if rtl { "RTL" } else { "LTR" },
-        if spread { "SPREAD" } else { "SINGLE" }
+        if spread { "SPREAD" } else { "SINGLE" },
+        zoom_text
     );
     let font = egui::FontId::proportional(13.0);
     let galley = ui
@@ -1377,6 +1607,7 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 }
 
 mod controls;
+mod view;
 
 #[cfg(test)]
 mod ui_tests;
