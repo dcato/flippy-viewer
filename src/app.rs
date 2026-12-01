@@ -22,6 +22,7 @@ use crate::source::{self, PageSource};
 use crate::spread::{self, EdgeProfile};
 
 use history::History;
+use toast::Toast;
 use view::Zoom;
 
 /// 保持するテクスチャ枚数（表示中 + 先読み + 戻り用）。ウィンドウごと。メモリと相談して調整。
@@ -126,6 +127,8 @@ struct Viewer {
     history: Arc<Mutex<History>>,
     /// 最後に `history` へ記録した (本, ページ, 設定)。変わったときだけ記録し直す。
     recorded: Option<(PathBuf, usize, Settings)>,
+    /// R / D / W / H / 0 で切り替えたモードを、画面中央に一瞬だけ示す表示。
+    toast: Option<Toast>,
 }
 
 /// 「ページへ移動」ダイアログの入力状態。
@@ -518,6 +521,7 @@ impl Viewer {
             controls_at: None,
             history,
             recorded: None,
+            toast: None,
         }
     }
 
@@ -678,8 +682,15 @@ impl Viewer {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+        let now = ui.input(|i| i.time);
         if keys.toggle_rtl {
             self.settings.rtl = !self.settings.rtl;
+            let mode = if self.settings.rtl {
+                toast::Mode::RightToLeft
+            } else {
+                toast::Mode::LeftToRight
+            };
+            self.toast = Some(Toast::new(mode, now));
         }
         if keys.toggle_info {
             self.settings.show_info = !self.settings.show_info;
@@ -689,6 +700,12 @@ impl Viewer {
         }
         if keys.toggle_spread {
             self.settings.spread_mode = !self.settings.spread_mode;
+            let mode = if self.settings.spread_mode {
+                toast::Mode::Spread
+            } else {
+                toast::Mode::Single
+            };
+            self.toast = Some(Toast::new(mode, now));
             if let Some(book) = &mut self.book {
                 book.spread_mode = self.settings.spread_mode;
                 if book.spread_mode && book.source.len() > 1 && book.page + 1 == book.source.len() {
@@ -720,6 +737,15 @@ impl Viewer {
                 Some(book) => book.set_zoom(&mut self.settings.zoom, new, None),
                 None => self.settings.zoom = new,
             }
+        }
+        // + / - は倍率が右下の情報表示に出るので、トーストは幅・高さ・全体に合わせたときだけ。
+        if keys.zoom_fit || keys.fit_width || keys.fit_height {
+            let mode = match self.settings.zoom {
+                Zoom::FitWidth => toast::Mode::FitWidth,
+                Zoom::FitHeight => toast::Mode::FitHeight,
+                Zoom::Fit | Zoom::Scale(_) => toast::Mode::FitPage,
+            };
+            self.toast = Some(Toast::new(mode, now));
         }
 
         let Some(book) = &mut self.book else {
@@ -818,6 +844,7 @@ impl Viewer {
                         }
                     }
                 }
+                toast::show(ui, rect, &mut self.toast);
             });
 
         self.show_jump_dialog(ui);
@@ -1670,6 +1697,7 @@ fn draw_info(ui: &mut egui::Ui, rect: Rect, book: &Book, rtl: bool, spread: bool
 
 mod controls;
 mod history;
+mod toast;
 mod view;
 
 #[cfg(test)]

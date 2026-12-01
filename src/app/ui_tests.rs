@@ -14,6 +14,7 @@ use egui_kittest::kittest::Queryable;
 
 use super::controls::SCRUBBER_LABEL;
 use super::history::History;
+use super::toast::Mode;
 use super::view::Zoom;
 use super::{Layout, PREFETCH, Settings, Viewer};
 
@@ -1031,4 +1032,36 @@ fn an_explicit_page_wins_over_the_remembered_one() {
     walk(&mut h, &[Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft]);
     reopen(&mut h, &book.join("002.png"));
     assert_eq!(shown(&h), "2");
+}
+
+// ---- モード切り替えのトースト ----
+
+fn toast(harness: &TestHarness) -> Option<Mode> {
+    viewer(harness).toast.as_ref().map(|t| t.mode)
+}
+
+#[test]
+fn mode_keys_show_the_new_mode_briefly() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, WIDE);
+    assert_eq!(toast(&h), None);
+    let expected = [
+        (Key::R, Mode::LeftToRight),
+        (Key::R, Mode::RightToLeft),
+        (Key::D, Mode::Spread),
+        (Key::D, Mode::Single),
+        (Key::W, Mode::FitWidth),
+        (Key::W, Mode::FitPage),
+        (Key::H, Mode::FitHeight),
+        (Key::Num0, Mode::FitPage),
+    ];
+    for (key, mode) in expected {
+        press(&mut h, key);
+        assert_eq!(toast(&h), Some(mode), "{key:?}");
+    }
+    // 少し経つと消える。
+    wait_until(&mut h, "the toast to disappear", |v| v.toast.is_none());
+    // ページ送りでは出ない。
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(toast(&h), None);
 }
