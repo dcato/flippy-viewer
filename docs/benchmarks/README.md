@@ -102,5 +102,6 @@ bash scripts/bench/run-macos.sh --runs 5 --only "4K"
 ## 計測レポート一覧
 
 - [Windows 11 — v0.4.0 (2026-12-02)](./windows-v0.4.0-20261202.md)
+- [Windows 11 — v0.4.0 + 改善 (2026-12-02)](./windows-v0.4.0-improved-20261202.md)（改善前との比較）
 - [macOS 27 (Apple M4 Max) — v0.4.0 (2026-12-02)](./macos-v0.4.0-20261202.md)（生データ: [data/macos-v0.4.0-20261202.tsv](./data/macos-v0.4.0-20261202.tsv)）
 - [macOS 27 (Apple M4 Max) — v0.4.0 + 改善 (2026-12-02)](./macos-v0.4.0-improved-20261202.md)（改善前との比較。生データ: [data/macos-v0.4.0-improved-20261202.tsv](./data/macos-v0.4.0-improved-20261202.tsv)）
