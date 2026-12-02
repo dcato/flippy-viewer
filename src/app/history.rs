@@ -125,6 +125,7 @@ mod tests {
             spread_mode: true,
             show_info: false,
             show_controls: false,
+            show_menu: false,
             zoom: Zoom::FitWidth,
         }
     }

@@ -86,6 +86,17 @@ pub struct ViewerApp {
     history: Arc<Mutex<History>>,
     #[cfg(target_os = "macos")]
     menu: menu::AppMenu,
+    #[cfg(target_os = "windows")]
+    win_app_tx: Sender<WinAppEvent>,
+    #[cfg(target_os = "windows")]
+    win_app_rx: Receiver<WinAppEvent>,
+}
+
+/// Windows メニューからアプリ全体（`ViewerApp`）へ送る要求。
+#[cfg(target_os = "windows")]
+enum WinAppEvent {
+    Open(PathBuf),
+    Exit,
 }
 
 /// ファイルを開く要求の出どころ。
@@ -135,6 +146,12 @@ struct Viewer {
     commands: Vec<ViewCommand>,
     /// 前面にあるとき、最後にメニューへ知らせた状態（前面でなければ None）。
     menu_state_sent: Option<MenuState>,
+    /// Windows メニューからアプリ全体への要求（ファイルを開く・終了）。
+    #[cfg(target_os = "windows")]
+    win_app_tx: Option<Sender<WinAppEvent>>,
+    /// Windows メニューの「Open Recent」キャッシュ（`history.revision()` が変わったときだけ更新）。
+    #[cfg(target_os = "windows")]
+    recent_cache: (Option<u64>, Vec<PathBuf>),
 }
 
 /// 「ページへ移動」ダイアログの入力状態。
@@ -156,6 +173,8 @@ struct Settings {
     spread_mode: bool,
     /// マウス操作用のコントロールパネル（C キーで切り替え）
     show_controls: bool,
+    /// Windows のメニューバー表示（M キーで切り替え。macOS では使わない）。
+    show_menu: bool,
     /// ズーム（W / H / 0 / + / - キー、ピンチ）。ページを移っても保つ。
     zoom: Zoom,
 }
@@ -167,6 +186,7 @@ impl Default for Settings {
             show_info: true,
             spread_mode: false,
             show_controls: true,
+            show_menu: true,
             zoom: Zoom::Fit,
         }
     }
@@ -255,7 +275,7 @@ struct PageClicks {
     zoom: Option<(f32, Pos2)>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 /// メニューから 1 つのウィンドウに対して行う操作。キーと同じ処理に流す（[`Keys::apply`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewCommand {
@@ -282,7 +302,7 @@ enum ViewCommand {
     GoTo,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 /// メニューの表示（チェックと有効・無効）に使う、ウィンドウの状態。
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MenuState {
@@ -317,6 +337,14 @@ struct Keys {
     toggle_info: bool,
     toggle_spread: bool,
     toggle_controls: bool,
+    #[cfg(target_os = "windows")]
+    toggle_menu: bool,
+    #[cfg(target_os = "windows")]
+    open_files: bool,
+    #[cfg(target_os = "windows")]
+    open_folder: bool,
+    #[cfg(target_os = "windows")]
+    close_window: bool,
     zoom_in: bool,
     zoom_out: bool,
     zoom_fit: bool,
@@ -385,11 +413,19 @@ impl Keys {
             toggle_info: i.key_pressed(Key::I),
             toggle_spread: i.key_pressed(Key::D),
             toggle_controls: i.key_pressed(Key::C),
+            #[cfg(target_os = "windows")]
+            toggle_menu: plain && !i.modifiers.alt && i.key_pressed(Key::M),
+            #[cfg(target_os = "windows")]
+            open_files: ctrl && !shift && !i.modifiers.alt && i.key_pressed(Key::O),
+            #[cfg(target_os = "windows")]
+            open_folder: ctrl && shift && !i.modifiers.alt && i.key_pressed(Key::O),
+            #[cfg(target_os = "windows")]
+            close_window: ctrl && !shift && !i.modifiers.alt && i.key_pressed(Key::W),
             zoom_in: plain && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
             zoom_out: plain && i.key_pressed(Key::Minus),
             zoom_fit: plain && i.key_pressed(Key::Num0),
-            fit_width: i.key_pressed(Key::W),
-            fit_height: i.key_pressed(Key::H),
+            fit_width: plain && i.key_pressed(Key::W),
+            fit_height: plain && i.key_pressed(Key::H),
             fullscreen: i.viewport().fullscreen.unwrap_or(false),
         }
     }
@@ -403,6 +439,8 @@ impl ViewerApp {
     ) -> Self {
         dock_open_files.set_context(&cc.egui_ctx);
         let (drop_tx, drop_rx) = mpsc::channel();
+        #[cfg(target_os = "windows")]
+        let (win_app_tx, win_app_rx) = mpsc::channel();
         let history: History = cc
             .storage
             .and_then(|storage| eframe::get_value(storage, history::STORAGE_KEY))
@@ -414,6 +452,8 @@ impl ViewerApp {
             Arc::clone(&history),
             drop_tx.clone(),
         );
+        #[cfg(target_os = "windows")]
+        root.set_win_app_tx(win_app_tx.clone());
         if let Some(path) = initial {
             root.open(path);
         }
@@ -429,6 +469,10 @@ impl ViewerApp {
             history,
             #[cfg(target_os = "macos")]
             menu: menu::AppMenu::install(&cc.egui_ctx),
+            #[cfg(target_os = "windows")]
+            win_app_tx,
+            #[cfg(target_os = "windows")]
+            win_app_rx,
         }
     }
 
@@ -477,6 +521,20 @@ impl ViewerApp {
         let history = lock(&self.history);
         self.menu
             .sync_recent(history.revision(), || history.recent(menu::RECENT_BOOKS));
+    }
+
+    #[cfg(target_os = "windows")]
+    fn handle_win_app_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.win_app_rx.try_recv() {
+            match event {
+                WinAppEvent::Open(path) => self.route_open(ctx, path, OpenOrigin::Dock),
+                WinAppEvent::Exit => {
+                    self.windows.clear();
+                    self.root_hidden = false;
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                }
+            }
+        }
     }
 
     /// ファイルを開く要求の振り分け:
@@ -556,6 +614,8 @@ impl ViewerApp {
             Arc::clone(&self.history),
             self.drop_tx.clone(),
         );
+        #[cfg(target_os = "windows")]
+        viewer.set_win_app_tx(self.win_app_tx.clone());
         viewer.open(path);
 
         // ルートの位置を基準に、開いているウィンドウ数に応じて右下へずらす。
@@ -641,7 +701,16 @@ impl Viewer {
             toast: None,
             commands: Vec::new(),
             menu_state_sent: None,
+            #[cfg(target_os = "windows")]
+            win_app_tx: None,
+            #[cfg(target_os = "windows")]
+            recent_cache: (None, Vec::new()),
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn set_win_app_tx(&mut self, tx: Sender<WinAppEvent>) {
+        self.win_app_tx = Some(tx);
     }
 
     /// 何も表示しておらず、読み込み中でもない。
@@ -775,13 +844,13 @@ impl Viewer {
     }
 
     /// メニューの操作を受け取る。次の描画で処理する。
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     fn queue(&mut self, command: ViewCommand) {
         self.commands.push(command);
         self.ctx.request_repaint_of(self.viewport_id);
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     fn menu_state(&self) -> MenuState {
         MenuState {
             settings: self.settings,
@@ -836,6 +905,21 @@ impl Viewer {
         }
         if keys.toggle_controls {
             self.settings.show_controls = !self.settings.show_controls;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if keys.toggle_menu {
+                self.settings.show_menu = !self.settings.show_menu;
+            }
+            if keys.open_files {
+                self.open_win_files_dialog();
+            }
+            if keys.open_folder {
+                self.open_win_folder_dialog();
+            }
+            if keys.close_window {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
         }
         if keys.toggle_spread {
             self.settings.spread_mode = !self.settings.spread_mode;
@@ -928,6 +1012,39 @@ impl Viewer {
         }
         self.poll_open();
 
+        #[cfg(target_os = "windows")]
+        if self.settings.show_menu {
+            let (rev, recent) = {
+                let history = lock(&self.history);
+                let rev = history.revision();
+                if self.recent_cache.0 == Some(rev) {
+                    (rev, None)
+                } else {
+                    (rev, Some(history.recent(win_menu::RECENT_BOOKS)))
+                }
+            };
+            if let Some(books) = recent {
+                self.recent_cache = (Some(rev), books);
+            }
+            let (fullscreen, maximized) = ui.input(|i| {
+                (
+                    i.viewport().fullscreen.unwrap_or(false),
+                    i.viewport().maximized.unwrap_or(false),
+                )
+            });
+            let state = self.menu_state();
+            if let Some(action) = win_menu::show(
+                ui,
+                self.viewport_id,
+                state,
+                &self.recent_cache.1,
+                fullscreen,
+                maximized,
+            ) {
+                self.handle_win_menu_action(ui, action, fullscreen, maximized);
+            }
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
             .show(ui, |ui| {
@@ -1012,6 +1129,106 @@ impl Viewer {
         let name = book.source.page_name(book.page).to_owned();
         lock(&self.history).record(path, book.page, name, self.settings);
         self.recorded = Some(state);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn handle_win_menu_action(
+        &mut self,
+        ui: &egui::Ui,
+        action: win_menu::WinMenuAction,
+        fullscreen: bool,
+        maximized: bool,
+    ) {
+        match action {
+            win_menu::WinMenuAction::OpenFiles => self.open_win_files_dialog(),
+            win_menu::WinMenuAction::OpenFolder => self.open_win_folder_dialog(),
+            win_menu::WinMenuAction::OpenRecent(path) => self.request_win_open(path),
+            win_menu::WinMenuAction::CloseWindow => {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            win_menu::WinMenuAction::ExitApp => {
+                if let Some(tx) = &self.win_app_tx {
+                    let _ = tx.send(WinAppEvent::Exit);
+                    request_root_pass(&self.ctx);
+                } else {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+            win_menu::WinMenuAction::ToggleMenu => {
+                self.settings.show_menu = !self.settings.show_menu;
+            }
+            win_menu::WinMenuAction::ToggleFullscreen => {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
+            }
+            win_menu::WinMenuAction::Minimize => {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+            win_menu::WinMenuAction::ToggleMaximize => {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+            win_menu::WinMenuAction::View(command) => {
+                log::debug!("menu: {command:?}");
+                self.queue(command);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn request_win_open(&mut self, path: PathBuf) {
+        if let Some(tx) = &self.win_app_tx {
+            if tx.send(WinAppEvent::Open(path)).is_ok() {
+                request_root_pass(&self.ctx);
+            }
+        } else {
+            self.open(path);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_win_files_dialog(&self) {
+        let Some(tx) = self.win_app_tx.clone() else {
+            return;
+        };
+        let ctx = self.ctx.clone();
+        let exts: Vec<&'static str> = source::openable_extensions().collect();
+        let _ = thread::Builder::new()
+            .name("open-files-dialog".to_owned())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Open")
+                    .add_filter("Images and archives", &exts)
+                    .pick_files();
+                let mut sent = false;
+                for path in picked.into_iter().flatten() {
+                    if tx.send(WinAppEvent::Open(path)).is_ok() {
+                        sent = true;
+                    }
+                }
+                if sent {
+                    request_root_pass(&ctx);
+                }
+            });
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_win_folder_dialog(&self) {
+        let Some(tx) = self.win_app_tx.clone() else {
+            return;
+        };
+        let ctx = self.ctx.clone();
+        let _ = thread::Builder::new()
+            .name("open-folder-dialog".to_owned())
+            .spawn(move || {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Open Folder")
+                    .pick_folder()
+                    && tx.send(WinAppEvent::Open(path)).is_ok()
+                {
+                    request_root_pass(&ctx);
+                }
+            });
     }
 
     /// 「ページへ移動」ダイアログ。Enter / Go で移動（空欄なら何もせず閉じる）、
@@ -1127,6 +1344,8 @@ impl eframe::App for ViewerApp {
         self.root.poll_open();
         #[cfg(target_os = "macos")]
         self.handle_menu(ctx);
+        #[cfg(target_os = "windows")]
+        self.handle_win_app_events(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1852,6 +2071,8 @@ mod history;
 mod menu;
 mod toast;
 mod view;
+#[cfg(target_os = "windows")]
+mod win_menu;
 
 #[cfg(test)]
 mod ui_tests;
