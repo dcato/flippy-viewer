@@ -1,36 +1,42 @@
 {
+  "_comment": "sha256 は setup-corpus の最後に bench-corpus verify で照合する。合成の本の値が合わなければ、生成ツールの版が違う（OS 間で 4K / 8K の数値を比べられない）。",
   "downloads": [
     {
       "filename": "peppercarrot_episode01.cbz",
       "url": "https://archive.org/download/peppercarrot-en/peppercarrot_episode01.cbz",
       "license": "CC BY 4.0 (David Revoy)",
-      "format": "cbz"
+      "format": "cbz",
+      "sha256": "02e28b6d55d9d02b7ebaa2e0ba4a20e652c4fdcb63579b1169f8c0328689d2fe"
     },
     {
       "filename": "peppercarrot_episode06.cbz",
       "url": "https://archive.org/download/peppercarrot-en/peppercarrot_episode06.cbz",
       "license": "CC BY 4.0 (David Revoy)",
-      "format": "cbz"
+      "format": "cbz",
+      "sha256": "84f96cfcd30620a7650554bde2842b537fc5436284e72f73f1ea6d39726c701b"
     },
     {
       "filename": "ExcitingComics010.cbz",
       "url": "https://archive.org/download/ExcitingComics10/ExcitingComics010.cbr",
       "license": "Public Domain (1941, Nedor / Internet Archive)",
       "format": "cbz",
-      "note": "Upstream filename ends in .cbr but archive payload is ZIP."
+      "note": "Upstream filename ends in .cbr but archive payload is ZIP.",
+      "sha256": "968be741d859d1ea9b263ed47acc4ffc01765bd708be2d3a255adeda2f163add"
     },
     {
       "filename": "Black_Terror_024_42p.cbr",
       "url": "https://archive.org/download/black-terror-024-42p_202607/Black_Terror_024_42p.cbr",
       "license": "Public Domain (1948, Nedor / Internet Archive)",
-      "format": "cbr"
+      "format": "cbr",
+      "sha256": "3520ed91bf4770f67ab0c95304c617f4990e919de40e42c8f0c04c7e984a444c"
     },
     {
       "filename": "blackjack_ni_yoroshiku_01.cbz",
       "url": "https://densho810.com/free/dl/001bj.zip",
       "license": "Secondary-use free (Shuho Sato / densho810.com)",
       "format": "pdf-zip-to-cbz",
-      "note": "Losslessly extracts 209 embedded 1414x2000 JPEG pages from 001bj.pdf into a Stored CBZ."
+      "note": "Losslessly extracts 209 embedded 1414x2000 JPEG pages from 001bj.pdf into a Stored CBZ.",
+      "sha256": "c8d45f4b10ddf7ee1dd60e2aa7c92461d70ca536c5ef60a9a1acc99d52ca2bc9"
     }
   ],
   "synthetic": [
@@ -39,28 +45,54 @@
       "resolution": "3840x5400",
       "pages": 20,
       "codec": "jpeg-q90",
-      "zip_compression": "stored"
+      "zip_compression": "stored",
+      "sha256": "f93ef9cfa9f9720f17a18caccd581da4c37ecb3bca0b625a8bc039480d5d9e6f"
     },
     {
       "filename": "bench_4k_jpeg_deflate.cbz",
       "resolution": "3840x5400",
       "pages": 20,
       "codec": "jpeg-q90",
-      "zip_compression": "deflate"
+      "zip_compression": "deflate",
+      "sha256": "cec0120d5c0fefad9359f1125c7d53ea6d5dcba86cedebbc869389d9421f8760"
     },
     {
       "filename": "bench_4k_png_stored.cbz",
       "resolution": "3840x5400",
       "pages": 8,
       "codec": "png",
-      "zip_compression": "stored"
+      "zip_compression": "stored",
+      "sha256": "004cfc0a8f1b0f8eb131edfce8aa00b44279714307feecd48558c63a416b3468"
     },
     {
       "filename": "bench_8k_jpeg_stored.cbz",
       "resolution": "6000x8400",
       "pages": 10,
       "codec": "jpeg-q88",
-      "zip_compression": "stored"
+      "zip_compression": "stored",
+      "sha256": "47c2377937fb8f7f9b89a896afde14cda7b92c111c6988883f1dc477b17e6f01"
+    }
+  ],
+  "decode_samples": [
+    {
+      "filename": "01_peppercarrot_ep06.jpg",
+      "sha256": "d1d10bd137c9d19027baf368ac51c856d1a50539ebc1518782b0b7e85ef3cc5e"
+    },
+    {
+      "filename": "02_bj01_1414x2000.jpg",
+      "sha256": "2de9705324b9e8f33d68d6b3650abdf83a5b208ad6f84074e251b1148e94b63c"
+    },
+    {
+      "filename": "03_4k_3840x5400.jpg",
+      "sha256": "409c6b989838ac81cf5216103b62c549f8ad4b4b2d1ff5f5b110b8e05295092a"
+    },
+    {
+      "filename": "04_4k_3840x5400.png",
+      "sha256": "59a4f42b04a8dfb07aad499d8798f4cee9ea0e5223ce022bd7900c7469a23ed6"
+    },
+    {
+      "filename": "05_8k_6000x8400.jpg",
+      "sha256": "bb66aa6b9f37f47f38e123aecea40fd950b8aaceaa0af3cb695a04b81028652e"
     }
   ]
 }

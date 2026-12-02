@@ -35,7 +35,17 @@ pub trait PageSource: Send + Sync {
     fn title(&self) -> &str;
     fn len(&self) -> usize;
     fn page_name(&self, index: usize) -> &str;
-    fn read(&self, index: usize) -> Result<Vec<u8>>;
+    /// `index` ページのバイト列を `buf` に読み込む（`buf` の元の中身は捨てる）。
+    /// デコードのワーカーは同じ `buf` を使い回し、ページごとに大きなバッファを確保しない。
+    fn read_into(&self, index: usize, buf: &mut Vec<u8>) -> Result<()>;
+
+    /// 1 回だけ読むとき用（テストの見開き判定の集計で使う）。
+    #[cfg(test)]
+    fn read(&self, index: usize) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        self.read_into(index, &mut buf)?;
+        Ok(buf)
+    }
 }
 
 /// パスを開いて (ソース, 開始ページ) を返す。
@@ -134,22 +144,34 @@ impl PageSource for DirSource {
     fn page_name(&self, index: usize) -> &str {
         self.names.get(index).map(String::as_str).unwrap_or("")
     }
-    fn read(&self, index: usize) -> Result<Vec<u8>> {
+    fn read_into(&self, index: usize, buf: &mut Vec<u8>) -> Result<()> {
         let path = self
             .files
             .get(index)
             .ok_or_else(|| anyhow!("ページ範囲外: {index}"))?;
-        std::fs::read(path).with_context(|| format!("読み込み失敗: {}", path.display()))
+        let mut read = || -> std::io::Result<()> {
+            let mut file = File::open(path)?;
+            buf.clear();
+            buf.reserve(file.metadata().map(|m| m.len() as usize).unwrap_or(0));
+            file.read_to_end(buf)?;
+            Ok(())
+        };
+        read().with_context(|| format!("読み込み失敗: {}", path.display()))
     }
 }
 
 // ---------------------------------------------------------------- zip / cbz
 
+type ZipReader = zip::ZipArchive<BufReader<File>>;
+
 pub struct ZipSource {
     title: String,
-    // 展開（解凍）は直列だが、cbz は無圧縮格納が多く、重いデコードは並列で走るので十分。
-    // ボトルネックになったらワーカーごとに ZipArchive を開く方式に変える。
-    archive: Mutex<zip::ZipArchive<BufReader<File>>>,
+    path: PathBuf,
+    /// 使っていない `ZipArchive`。読み込みのたびに 1 つ取り出し、終わったら戻す。足りなければ
+    /// 新しく開く（ワーカーの数まで増える）。1 つの `ZipArchive` を Mutex で共有すると、Deflate の
+    /// 解凍がワーカーの間で直列になり、4K の本で平均 3 割遅くなっていた（docs/benchmarks/ の
+    /// macos-v0.4.0-20261202.md §5.2）。
+    archives: Mutex<Vec<ZipReader>>,
     /// (zip 内インデックス, 表示名) を自然順に並べたもの
     entries: Vec<(usize, String)>,
 }
@@ -157,7 +179,7 @@ pub struct ZipSource {
 impl ZipSource {
     fn new(path: &Path) -> Result<Self> {
         let file = File::open(path).with_context(|| format!("開けません: {}", path.display()))?;
-        let mut archive =
+        let mut archive: ZipReader =
             zip::ZipArchive::new(BufReader::new(file)).context("zip として読めません")?;
 
         let mut entries = Vec::new();
@@ -185,7 +207,8 @@ impl ZipSource {
                 .file_stem()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            archive: Mutex::new(archive),
+            path: path.to_path_buf(),
+            archives: Mutex::new(vec![archive]),
             entries,
         })
     }
@@ -201,19 +224,37 @@ impl PageSource for ZipSource {
     fn page_name(&self, index: usize) -> &str {
         self.entries.get(index).map(|e| e.1.as_str()).unwrap_or("")
     }
-    fn read(&self, index: usize) -> Result<Vec<u8>> {
+    fn read_into(&self, index: usize, buf: &mut Vec<u8>) -> Result<()> {
         let (zi, _) = self
             .entries
             .get(index)
             .ok_or_else(|| anyhow!("ページ範囲外: {index}"))?;
-        let mut archive = self
-            .archive
+        let pooled = self
+            .archives
             .lock()
-            .map_err(|_| anyhow!("zip のロックが壊れています"))?;
-        let mut f = archive.by_index(*zi)?;
-        let mut buf = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut buf)?;
-        Ok(buf)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
+        let mut archive = match pooled {
+            Some(archive) => archive,
+            None => {
+                let file = File::open(&self.path)
+                    .with_context(|| format!("開けません: {}", self.path.display()))?;
+                zip::ZipArchive::new(BufReader::new(file)).context("zip として読めません")?
+            }
+        };
+        let result = (|| -> Result<()> {
+            let mut f = archive.by_index(*zi)?;
+            buf.clear();
+            buf.reserve(f.size() as usize);
+            f.read_to_end(buf)?;
+            Ok(())
+        })();
+        // 読み込みに失敗しても ZipArchive 自体は使える（次の by_index で位置を合わせ直す）。
+        self.archives
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(archive);
+        result
     }
 }
 
@@ -338,7 +379,7 @@ impl PageSource for RarSource {
             .unwrap_or("")
     }
 
-    fn read(&self, index: usize) -> Result<Vec<u8>> {
+    fn read_into(&self, index: usize, buf: &mut Vec<u8>) -> Result<()> {
         if index >= self.entries.len() {
             bail!("ページ範囲外: {index}");
         }
@@ -349,10 +390,12 @@ impl PageSource for RarSource {
                 reply: reply_tx,
             })
             .context("RAR 展開ワーカーが停止しています")?;
-        reply_rx
+        // RAR は展開スレッドから Vec で届くので、使い回さずに差し替える。
+        *buf = reply_rx
             .recv()
             .context("RAR 展開ワーカーから応答がありません")?
-            .map_err(|error| anyhow!(error))
+            .map_err(|error| anyhow!(error))?;
+        Ok(())
     }
 }
 
@@ -520,10 +563,62 @@ fn rar_image_too_large(size: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_RAR_CACHE_BYTES, MAX_RAR_IMAGE_BYTES, RAR_CACHE_PAGES, RarCache, book_location,
-        rar_image_too_large, touch_rar_cache,
+        MAX_RAR_CACHE_BYTES, MAX_RAR_IMAGE_BYTES, PageSource, RAR_CACHE_PAGES, RarCache, ZipSource,
+        book_location, rar_image_too_large, touch_rar_cache,
     };
+    use std::io::Write;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    #[test]
+    fn zip_pages_read_in_parallel_come_back_intact() -> anyhow::Result<()> {
+        // Deflate と無圧縮が混ざった zip を、4 スレッドから同時に何度も読む。ZipArchive は
+        // スレッドごとに取り出して使うので、読み込み位置が混ざらないこと。
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("book.cbz");
+        let page = |i: usize| -> Vec<u8> {
+            (0..200_000)
+                .map(|j| ((i * 31 + j * 7) % 251) as u8)
+                .collect()
+        };
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path)?);
+            for i in 0..12 {
+                let method = if i % 2 == 0 {
+                    zip::CompressionMethod::Deflated
+                } else {
+                    zip::CompressionMethod::Stored
+                };
+                let opts = zip::write::SimpleFileOptions::default().compression_method(method);
+                zip.start_file(format!("{i:03}.jpg"), opts)?;
+                zip.write_all(&page(i))?;
+            }
+            zip.finish()?;
+        }
+        let source = Arc::new(ZipSource::new(&path)?);
+        assert_eq!(source.len(), 12);
+        let threads: Vec<_> = (0..4)
+            .map(|t| {
+                let source = Arc::clone(&source);
+                std::thread::spawn(move || -> anyhow::Result<()> {
+                    let mut buf = Vec::new();
+                    for round in 0..10 {
+                        let i = (t * 5 + round * 7) % 12;
+                        source.read_into(i, &mut buf)?;
+                        anyhow::ensure!(buf == page(i), "page {i} differs");
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().map_err(|_| anyhow::anyhow!("panic"))??;
+        }
+        // 開いた ZipArchive はスレッドの数までしか増えない。
+        let pooled = source.archives.lock().map(|a| a.len()).unwrap_or(0);
+        assert!((1..=4).contains(&pooled), "{pooled}");
+        Ok(())
+    }
 
     #[test]
     fn book_location_maps_images_to_their_folder() {

@@ -5,6 +5,7 @@
 - **再現手順**: [docs/benchmarks/README.md](./README.md)（`bash scripts/bench/run-macos.sh`、各場面 3 回の中央値）
 - **生データ**: [data/macos-v0.4.0-20261202.tsv](./data/macos-v0.4.0-20261202.tsv)（1 回ごとの値）
 - **比較対象**: [Windows 11 — v0.4.0 (2026-12-02)](./windows-v0.4.0-20261202.md)
+- **改善後**: §6 の改善を入れたあとの計測は [macos-v0.4.0-improved-20261202.md](./macos-v0.4.0-improved-20261202.md)
 
 ## 1. 評価サマリー
 

@@ -64,5 +64,8 @@ fi
 echo "==> Extracting representative images for decode_samples into samples/decode_imgs/"
 "$BENCH_BIN" extract-decode-samples "$SAMPLES_DIR" "$DECODE_IMGS_DIR"
 
+echo "==> Verifying the corpus against scripts/bench/corpus.json (SHA-256)"
+"$BENCH_BIN" verify "$SAMPLES_DIR" "$SCRIPT_DIR/corpus.json"
+
 echo "==> Corpus ready:"
 ls -lh "$SAMPLES_DIR"

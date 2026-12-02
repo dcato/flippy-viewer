@@ -6,7 +6,7 @@ Flippy Viewer のデコード速度・ページ送り応答性・メモリ使用
 
 | パス | 役割 |
 |---|---|
-| `crates/bench-corpus/` | OS 非依存の補助ツール（4K/8K 合成 CBZ の決定論的生成、PDF→CBZ 無劣化抽出、`decode_imgs` 抽出） |
+| `crates/bench-corpus/` | OS 非依存の補助ツール（4K/8K 合成 CBZ の決定論的生成、PDF→CBZ 無劣化抽出、`decode_imgs` 抽出、`corpus.json` の SHA-256 との照合） |
 | `scripts/bench/corpus.json` | テストコーパス定義（ダウンロード元 URL・ライセンス・合成仕様） |
 | `scripts/bench/setup-corpus.ps1` / `.sh` | `/samples/` にテストコーパスを構築するスクリプト（Windows / macOS） |
 | `scripts/bench/run-windows.ps1` | Windows 向け一括ベンチマーク（テスト・`decode_samples`・全 11 GUI シナリオ・Vulkan/DX12 比較） |
@@ -49,6 +49,7 @@ bash scripts/bench/setup-corpus.sh
 ```
 
 - 既に `samples/` に存在するファイルはスキップされます（作り直す場合は `-Force` / `--force` を付与）。
+- 最後に `bench-corpus verify` で、全ファイルを `corpus.json` の SHA-256 と照合します。合成の本や抽出した画像が合わない場合は失敗します（生成ツールの版が違うので、記録済みのレポートとは比べられません）。
 - オフラインで合成 4K/8K CBZ だけ生成したい場合は `-SkipDownloads` / `--skip-downloads` を指定します。
 
 ### 2. ベンチマークの実行
@@ -92,7 +93,7 @@ bash scripts/bench/run-macos.sh --runs 5 --only "4K"
 4. **メモリの値は OS 間で比べない**
    - Windows の Working Set には専用 GPU（VRAM）上のテクスチャが入りませんが、macOS（ユニファイドメモリ）の footprint には入ります。また macOS の `libmalloc` は解放した大きな領域を手放さないため、大きな画像のあとは定常値が下がりません（[macOS のレポート](./macos-v0.4.0-20261202.md) §5.1）。
 5. **合成コーパスは、生成ツールの版が同じものどうしで比べる**
-   - Windows v0.4.0 のレポートの合成 4K / 8K は、現在の `bench-corpus` が生成するものと容量が異なります（[macOS のレポート](./macos-v0.4.0-20261202.md) §2.2 にハッシュを記録）。
+   - Windows v0.4.0 のレポートの合成 4K / 8K は、現在の `bench-corpus` が生成するものと容量が異なります（[macOS のレポート](./macos-v0.4.0-20261202.md) §2.2）。現在の値は `corpus.json` に記録してあり、`setup-corpus` が照合します。
 6. **レポートの保存規則**
    - 新たに計測した場合は `docs/benchmarks/<windows|macos>-v<version>-<YYYYMMDD>.md` として保存し、下の索引に追記します。
 
@@ -102,3 +103,4 @@ bash scripts/bench/run-macos.sh --runs 5 --only "4K"
 
 - [Windows 11 — v0.4.0 (2026-12-02)](./windows-v0.4.0-20261202.md)
 - [macOS 27 (Apple M4 Max) — v0.4.0 (2026-12-02)](./macos-v0.4.0-20261202.md)（生データ: [data/macos-v0.4.0-20261202.tsv](./data/macos-v0.4.0-20261202.tsv)）
+- [macOS 27 (Apple M4 Max) — v0.4.0 + 改善 (2026-12-02)](./macos-v0.4.0-improved-20261202.md)（改善前との比較。生データ: [data/macos-v0.4.0-improved-20261202.tsv](./data/macos-v0.4.0-improved-20261202.tsv)）

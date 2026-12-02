@@ -79,6 +79,10 @@ try {
     & $benchExe extract-decode-samples $samplesDir $decodeImgsDir
     if ($LASTEXITCODE -ne 0) { throw "bench-corpus extract-decode-samples failed" }
 
+    Write-Host "==> Verifying the corpus against scripts/bench/corpus.json (SHA-256)"
+    & $benchExe verify $samplesDir $manifestPath
+    if ($LASTEXITCODE -ne 0) { throw "bench-corpus verify failed: the corpus differs from corpus.json" }
+
     Write-Host "==> Corpus ready:"
     Get-ChildItem $samplesDir -File | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
 }

@@ -180,8 +180,11 @@ measure_gui() {
   sleep "$wait_sec"
 
   local keys=()
-  if [[ "$spread" -eq 1 ]]; then keys+=("2:0.6"); fi           # d
-  if [[ "$jump" -eq 1 ]]; then keys+=("119:1.8" "115:1.8"); fi  # End, Home
+  # 見開きは横長の画面でないと 2 ページ並ばない（初期のウィンドウはほぼ正方形）ので、
+  # フルスクリーンにしてから見開きにする。フルスクリーンのアニメーション中のキーは効かないので 3 秒待つ。
+  local setup_ms=0
+  if [[ "$spread" -eq 1 ]]; then keys+=("3:3.0" "2:0.6"); setup_ms=3600; fi  # f, d
+  if [[ "$jump" -eq 1 ]]; then keys+=("119:1.8" "115:1.8"); setup_ms=3600; fi  # End, Home
   for ((i = 0; i < flips; i++)); do keys+=("49:$interval"); done  # Space
 
   local status="ok" flip_ms="-"
@@ -193,8 +196,10 @@ measure_gui() {
       echo "     中止: $(cat "$OUT/osascript.err")" >&2
     fi
     k1="$(now_ms)"
-    # 前面化の 0.3 秒を除いた、1 キーあたりの実際の間隔
-    flip_ms=$(( (k1 - k0 - 300) / ${#keys[@]} ))
+    # 前面化の 0.3 秒と、ページ送りの前の操作の待ち時間を除いた、ページ送り 1 回あたりの実際の間隔
+    if [[ "$flips" -gt 0 ]]; then
+      flip_ms=$(( (k1 - k0 - 300 - setup_ms) / flips ))
+    fi
     sleep 2
   fi
 
@@ -245,7 +250,7 @@ SCENARIOS_FULL=(
   "Black Terror #24 (CBR)|Black_Terror_024_42p.cbr|2|8|0.25|0|0"
   "Black Terror #24 (CBR End->Home)|Black_Terror_024_42p.cbr|2|0|0.25|0|1"
   "Black Jack Vol.1 (CBZ 209p)|blackjack_ni_yoroshiku_01.cbz|2|15|0.15|0|0"
-  "Black Jack Vol.1 (Spread)|blackjack_ni_yoroshiku_01.cbz|2|8|0.25|1|0"
+  "Black Jack Vol.1 (Spread, fullscreen)|blackjack_ni_yoroshiku_01.cbz|2|8|0.25|1|0"
   "4K JPEG Stored (3840x5400)|bench_4k_jpeg_stored.cbz|3|10|0.25|0|0"
   "4K JPEG Deflate (3840x5400)|bench_4k_jpeg_deflate.cbz|3|10|0.25|0|0"
   "4K PNG Stored (3840x5400)|bench_4k_png_stored.cbz|3|5|0.35|0|0"

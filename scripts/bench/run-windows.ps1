@@ -87,7 +87,7 @@ try {
         @{ Label = "Black Terror #24 (CBR)"; Sample = "Black_Terror_024_42p.cbr"; Wait = 2; Flips = 8; Interval = 250; Spread = $false; Jump = $false; Backend = "" },
         @{ Label = "Black Terror #24 (CBR End->Home)"; Sample = "Black_Terror_024_42p.cbr"; Wait = 2; Flips = 0; Interval = 250; Spread = $false; Jump = $true; Backend = "" },
         @{ Label = "Black Jack Vol.1 (CBZ 209p)"; Sample = "blackjack_ni_yoroshiku_01.cbz"; Wait = 2; Flips = 15; Interval = 150; Spread = $false; Jump = $false; Backend = "" },
-        @{ Label = "Black Jack Vol.1 (Spread)"; Sample = "blackjack_ni_yoroshiku_01.cbz"; Wait = 2; Flips = 8; Interval = 250; Spread = $true; Jump = $false; Backend = "" },
+        @{ Label = "Black Jack Vol.1 (Spread, fullscreen)"; Sample = "blackjack_ni_yoroshiku_01.cbz"; Wait = 2; Flips = 8; Interval = 250; Spread = $true; Jump = $false; Backend = "" },
         @{ Label = "4K JPEG Stored (3840x5400)"; Sample = "bench_4k_jpeg_stored.cbz"; Wait = 3; Flips = 10; Interval = 250; Spread = $false; Jump = $false; Backend = "" },
         @{ Label = "4K JPEG Deflate (3840x5400)"; Sample = "bench_4k_jpeg_deflate.cbz"; Wait = 3; Flips = 10; Interval = 250; Spread = $false; Jump = $false; Backend = "" },
         @{ Label = "4K PNG Stored (3840x5400)"; Sample = "bench_4k_png_stored.cbz"; Wait = 3; Flips = 5; Interval = 350; Spread = $false; Jump = $false; Backend = "" },

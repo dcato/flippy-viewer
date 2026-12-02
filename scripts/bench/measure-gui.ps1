@@ -25,6 +25,7 @@ public class FlippyBenchWinInput {
     public const int VK_END   = 0x23;
     public const int VK_HOME  = 0x24;
     public const int VK_D     = 0x44;
+    public const int VK_F     = 0x46;
 
     public static void SendKey(IntPtr hwnd, int vk) {
         PostMessage(hwnd, WM_KEYDOWN, (IntPtr)vk, IntPtr.Zero);
@@ -78,6 +79,11 @@ try {
     Start-Sleep -Seconds $WaitAfterPage0Sec
 
     if ($SpreadMode -and -not $p.HasExited) {
+        # 見開きは横長の画面でないと 2 ページ並ばない（初期のウィンドウはほぼ正方形）ので、
+        # フルスクリーンにしてから見開きにする。
+        $p.Refresh()
+        [FlippyBenchWinInput]::SendKey($p.MainWindowHandle, [FlippyBenchWinInput]::VK_F)
+        Start-Sleep -Milliseconds 1500
         $p.Refresh()
         [FlippyBenchWinInput]::SendKey($p.MainWindowHandle, [FlippyBenchWinInput]::VK_D)
         Start-Sleep -Milliseconds 600

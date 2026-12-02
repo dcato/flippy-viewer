@@ -4,6 +4,7 @@
 //!   bench-corpus generate <samples_dir> [--force]
 //!   bench-corpus pdf-zip-to-cbz <input.zip> <output.cbz>
 //!   bench-corpus extract-decode-samples <samples_dir> <out_dir>
+//!   bench-corpus verify <samples_dir> <corpus.json>
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -52,6 +53,12 @@ fn main() -> Result<()> {
             })?;
             cmd_extract_decode_samples(&samples_dir, &out_dir)
         }
+        "verify" => {
+            let usage = || anyhow!("usage: bench-corpus verify <samples_dir> <corpus.json>");
+            let samples_dir = args.get(1).map(PathBuf::from).ok_or_else(usage)?;
+            let corpus = args.get(2).map(PathBuf::from).ok_or_else(usage)?;
+            cmd_verify(&samples_dir, &corpus)
+        }
         _ => {
             print_usage();
             bail!("unknown subcommand: {cmd}");
@@ -61,7 +68,7 @@ fn main() -> Result<()> {
 
 fn print_usage() {
     eprintln!(
-        "Usage:\n  bench-corpus generate <samples_dir> [--force]\n  bench-corpus pdf-zip-to-cbz <input.zip> <output.cbz>\n  bench-corpus extract-decode-samples <samples_dir> <out_dir>"
+        "Usage:\n  bench-corpus generate <samples_dir> [--force]\n  bench-corpus pdf-zip-to-cbz <input.zip> <output.cbz>\n  bench-corpus extract-decode-samples <samples_dir> <out_dir>\n  bench-corpus verify <samples_dir> <corpus.json>"
     );
 }
 
@@ -597,6 +604,76 @@ fn cmd_extract_decode_samples(samples_dir: &Path, out_dir: &Path) -> Result<()> 
         if !extracted {
             eprintln!("warn  no image >10KB found in {cbz_name}");
         }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 4. Verify the corpus against the SHA-256 values in corpus.json
+// ---------------------------------------------------------------------------
+
+/// corpus.json の sha256 とファイルを照合する。合成の本や抽出した画像が合わなければ、生成ツールの版が
+/// 違うので、ほかの環境の計測結果とは比べられない（エラーで終わる）。ダウンロードする本が無いのは
+/// `--skip-downloads` のときなので、警告だけにする。
+fn cmd_verify(samples_dir: &Path, corpus: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let text = fs::read_to_string(corpus)
+        .with_context(|| format!("failed to read {}", corpus.display()))?;
+    let json: serde_json::Value = serde_json::from_str(&text).context("invalid corpus.json")?;
+    let sections = [
+        ("downloads", samples_dir.to_path_buf(), false),
+        ("synthetic", samples_dir.to_path_buf(), true),
+        ("decode_samples", samples_dir.join("decode_imgs"), true),
+    ];
+
+    let mut mismatches = 0;
+    for (section, dir, required) in sections {
+        let entries = json[section].as_array().cloned().unwrap_or_default();
+        for entry in entries {
+            let (Some(name), Some(expected)) =
+                (entry["filename"].as_str(), entry["sha256"].as_str())
+            else {
+                continue;
+            };
+            let path = dir.join(name);
+            let Ok(mut file) = File::open(&path) else {
+                if required {
+                    println!("MISSING  {section}/{name}");
+                    mismatches += 1;
+                } else {
+                    println!("skip     {section}/{name} (not downloaded)");
+                }
+                continue;
+            };
+            let mut hasher = Sha256::new();
+            let mut chunk = vec![0u8; 1 << 20];
+            loop {
+                let n = file.read(&mut chunk)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&chunk[..n]);
+            }
+            let actual: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if actual == expected {
+                println!("ok       {section}/{name}");
+            } else {
+                println!(
+                    "MISMATCH {section}/{name}\n         expected {expected}\n         actual   {actual}"
+                );
+                mismatches += 1;
+            }
+        }
+    }
+    if mismatches > 0 {
+        bail!(
+            "{mismatches} file(s) differ from corpus.json: results are not comparable with reports made from the recorded corpus"
+        );
     }
     Ok(())
 }

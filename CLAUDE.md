@@ -57,8 +57,8 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 | `src/app/history.rs` | 本ごとの最後のページと表示設定（`Settings`）の記憶。eframe の persistence（`App::save`）で `app.ron` に保存する。初めての本には最後に見ていた本の設定を使う |
 | `src/app/controls.rs` | マウス操作用のコントロールパネル（シークバーとページ送りのボタン）。ページ移動は `Nav` を返して `Book::navigate` に任せる（キー・クリックと共通）。ボタンとシークバーはフォーカスを取らない（Space や矢印キーと二重に効くため） |
 | `src/loader.rs` | デコードワーカー群、優先度付きキュー（丸ごと差し替え方式） |
-| `src/decode.rs` | デコード + 表示サイズへの縮小 |
-| `src/source.rs` | フォルダ / zip・cbz からページ一覧とバイト列を供給 |
+| `src/decode.rs` | デコード + 表示サイズへの縮小。同時デコードの画素数の上限と、作業領域のプールもここ |
+| `src/source.rs` | フォルダ / zip・cbz / rar・cbr からページ一覧とバイト列を供給（zip は開いた `ZipArchive` をプールで持つ） |
 | `src/spread.rs` | 見開きの判定（ページの左右の端の輝度プロファイルを比べる）。プロファイルはデコード時にワーカーで作る |
 | `src/cache.rs` | 小容量 LRU（依存なし） |
 | `src/natsort.rs` | ファイル名の自然順比較（依存なし） |
@@ -71,6 +71,14 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
   `load_texture`（GPU への転送の登録）と描画だけ。
 - **画面の物理ピクセルサイズ（`論理サイズ × pixels_per_point`）まで縮小してから GPU に送る。**
   4000×6000 の画像は RGBA で約 96MB あるが、縮小すれば十数 MB になる。
+- **デコードで使う大きなバッファは使い回す。** macOS の malloc は、解放した大きな領域を OS に返さずに持ち続ける
+  （毎回確保していた v0.4.0 では、8K の本のあと 2.9GB 使ったままに見えた）。デコード先と縮小用の作業領域は
+  `decode::Scratch` のプール、読み込んだ圧縮データはワーカーごとのバッファ（`PageSource::read_into`）を使う。
+  8bit の画像はデコードしたままの形式（RGB など）で縮小し、RGBA にするのは縮小後だけにする（元の大きさの RGBA を作らない）。
+  経緯と数値は [docs/benchmarks/macos-v0.4.0-improved-20261202.md](docs/benchmarks/macos-v0.4.0-improved-20261202.md)。
+- **同時にデコードする画素数の合計は `decode::MAX_INFLIGHT_PIXELS`（1.2 億画素）まで**（全ウィンドウで共有、待ち始めた順）。
+  8K は 2 枚、4K は 4 枚まで同時に走る。デコード時間のログには、この枠を待つ時間も入る。
+- zip は、開いた `ZipArchive` をプールで持ち、ワーカーごとに取り出して読む（1 つを Mutex で共有すると Deflate の解凍が直列になる）。
 - **先読みは `PREFETCH = [0, 1, 2, -1, 3]` の優先順**（現在のページ → 次 → 次の次 → 前 → …）。
   ページ移動のたびにキューを丸ごと差し替え、古い要求は捨てる。
 - 見開きの自動調整: 見開き表示中、送る方向の境目をまたぐ 2 ページがつながっていれば 1 ページだけ送る
@@ -94,6 +102,8 @@ macOS / Windows 向けの **最小機能のコミック（画像）ビューア*
 - ワーカーや読み込みスレッドからの再描画要求は `request_repaint_of(viewport_id)` で、そのウィンドウだけに送る。
 - `[profile.dev.package."*"] opt-level = 3` は消さない（debug ビルドでもデコードの速度を実用レベルに保つため）。
 - 性能の評価は必ず `--release` で行う。デコード時間は `RUST_LOG=flippy_viewer=debug` で確認できる。
+  Windows / macOS で同じ条件の計測は [docs/benchmarks/README.md](docs/benchmarks/README.md)
+  （`scripts/bench/setup-corpus.sh` でテスト用の本を用意し、`scripts/bench/run-macos.sh` で測る。macOS では Mac を操作できなくなる）。
 
 ### 安定性に関する設計ルール
 
