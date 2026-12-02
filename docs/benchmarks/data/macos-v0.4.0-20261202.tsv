@@ -1,0 +1,31 @@
+label	run	status	window_ms	window_pt	page0_wall_ms	page0_dec_ms	avg_dec_ms	min_dec_ms	max_dec_ms	decoded	failed	key_interval_ms	steady_rss_mb	steady_footprint_mb	peak_rss_mb	peak_footprint_mb	cpu_ms	alive	title
+Idle (cold)	1	ok	627	986x1036	-	-	-	-	-	0	0	-	137.1	101.0	138.1	503.8	230	1				
+Pepper&Carrot Ep.6 (CBZ)	1	ok	264	984x1032	277	7.9	9.7	6.5	13.7	13	0	313	182.2	186.0	198.5	601.4	390	1	peppercarrot_episode06 — 6/11			
+Black Terror #24 (CBR)	1	ok	255	982x1032	269	11.9	10.9	7.1	14.1	16	0	290	240.3	268.0	251.7	687.4	490	1	Black_Terror_024_42p — 9/52			
+Black Terror #24 (CBR End->Home)	1	ok	252	982x1032	265	12.2	9.7	6.7	13.1	10	0	1910	250.8	251.0	267.2	670.7	380	1	Black_Terror_024_42p — 1/52			
+Black Jack Vol.1 (CBZ 209p)	1	ok	248	982x1032	262	22.3	20.6	8.3	39.2	23	0	180	249.6	302.0	279.7	738.5	860	1	blackjack_ni_yoroshiku_01 — 16/209			
+Black Jack Vol.1 (Spread)	1	ok	259	982x1032	272	22.4	20.7	8.6	31.6	16	0	329	251.0	303.0	280.7	717.2	740	1	blackjack_ni_yoroshiku_01 — 9/209 [Spread]			
+4K JPEG Stored (3840x5400)	1	ok	249	982x1032	418	204.0	193.4	180.5	219.4	18	0	286	1263.2	1316.0	1274.4	1742.0	3810	1	bench_4k_jpeg_stored — 11/20			
+4K JPEG Deflate (3840x5400)	1	ok	238	982x1032	461	250.4	253.5	222.0	402.3	18	0	287	767.0	820.0	778.3	1245.5	4580	1	bench_4k_jpeg_deflate — 11/20			
+4K PNG Stored (3840x5400)	1	ok	240	980x1030	393	177.3	167.4	152.5	189.4	12	0	405	1282.6	1336.0	1329.2	1750.1	2239	1	bench_4k_png_stored — 6/8			
+8K JPEG Stored (6000x8400)	1	ok	244	980x1030	682	475.4	455.4	423.3	527.3	13	0	555	2845.5	2899.0	2876.2	3313.5	6229	1	bench_8k_jpeg_stored — 6/10			
+Idle (cold)	2	ok	233	980x1030	-	-	-	-	-	0	0	-	136.9	104.0	136.9	504.0	190	1	Flippy Viewer			
+Pepper&Carrot Ep.6 (CBZ)	2	ok	246	982x1032	260	7.2	9.4	6.0	13.4	13	0	306	183.7	188.0	200.3	601.9	380	1	peppercarrot_episode06 — 6/11			
+Black Terror #24 (CBR)	2	ok	264	982x1030	277	12.6	11.0	6.8	17.1	16	0	292	238.5	266.0	249.2	685.5	490	1	Black_Terror_024_42p — 9/52			
+Black Terror #24 (CBR End->Home)	2	ok	260	982x1032	273	12.2	9.5	6.9	13.4	10	0	1919	251.8	252.0	268.2	671.7	380	1	Black_Terror_024_42p — 1/52			
+Black Jack Vol.1 (CBZ 209p)	2	ok	269	982x1030	281	22.3	20.3	8.0	41.9	23	0	180	252.9	305.0	281.4	730.2	860	1	blackjack_ni_yoroshiku_01 — 16/209			
+Black Jack Vol.1 (Spread)	2	ok	282	982x1032	295	22.4	21.0	8.5	33.6	16	0	327	250.2	302.0	279.8	727.4	740	1	blackjack_ni_yoroshiku_01 — 9/209 [Spread]			
+4K JPEG Stored (3840x5400)	2	ok	249	986x1034	404	201.0	193.1	179.8	218.7	18	0	285	1227.5	1280.0	1238.8	1706.4	3800	1	bench_4k_jpeg_stored — 11/20			
+4K JPEG Deflate (3840x5400)	2	ok	238	982x1032	494	284.4	254.1	222.8	403.1	18	0	286	728.5	781.0	739.8	1207.0	4600	1	bench_4k_jpeg_deflate — 11/20			
+4K PNG Stored (3840x5400)	2	ok	248	982x1032	384	176.8	166.2	152.5	191.7	12	0	407	1282.2	1335.0	1329.3	1749.5	2239	1	bench_4k_png_stored — 6/8			
+8K JPEG Stored (6000x8400)	2	ok	259	982x1030	721	490.7	456.6	421.2	534.1	13	0	555	2845.5	2899.0	2876.4	3325.2	6240	1	bench_8k_jpeg_stored — 6/10			
+Idle (cold)	3	ok	253	986x1034	-	-	-	-	-	0	0	-	137.1	104.0	137.2	519.7	180	1	Flippy Viewer			
+Pepper&Carrot Ep.6 (CBZ)	3	ok	247	984x1034	262	7.0	9.3	6.2	12.9	13	0	306	182.7	187.0	199.2	600.8	390	1	peppercarrot_episode06 — 6/11			
+Black Terror #24 (CBR)	3	ok	254	982x1030	268	12.9	11.2	7.0	15.3	16	0	291	236.8	271.0	248.4	691.1	480	1	Black_Terror_024_42p — 9/52			
+Black Terror #24 (CBR End->Home)	3	ok	265	986x1036	279	12.1	9.4	6.9	13.1	10	0	1909	252.7	253.0	269.1	672.6	370	1	Black_Terror_024_42p — 1/52			
+Black Jack Vol.1 (CBZ 209p)	3	ok	249	980x1030	262	22.4	19.7	8.6	25.3	23	0	181	253.0	306.0	280.0	738.6	840	1	blackjack_ni_yoroshiku_01 — 16/209			
+Black Jack Vol.1 (Spread)	3	ok	253	982x1032	267	22.8	21.8	8.7	39.1	16	0	329	250.5	303.0	280.0	716.9	760	1	blackjack_ni_yoroshiku_01 — 9/209 [Spread]			
+4K JPEG Stored (3840x5400)	3	ok	269	982x1032	424	203.5	193.4	179.7	218.9	18	0	286	1211.4	1264.0	1222.7	1678.7	3810	1	bench_4k_jpeg_stored — 11/20			
+4K JPEG Deflate (3840x5400)	3	ok	255	984x1034	502	283.5	252.5	222.9	397.5	18	0	286	728.2	781.0	739.5	1206.7	4590	1	bench_4k_jpeg_deflate — 11/20			
+4K PNG Stored (3840x5400)	3	ok	241	980x1030	395	187.8	171.5	153.3	204.4	12	0	405	1282.7	1336.0	1341.6	1770.9	2269	1	bench_4k_png_stored — 6/8			
+8K JPEG Stored (6000x8400)	3	ok	260	982x1032	708	490.9	458.8	422.2	535.4	13	0	553	2844.8	2899.0	2875.7	3312.9	6260	1	bench_8k_jpeg_stored — 6/10			
