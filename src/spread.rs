@@ -49,9 +49,17 @@ pub struct EdgeProfile {
 
 impl EdgeProfile {
     /// RGBA8 の画像（行優先、`width * height * 4` バイト）から作る。サイズが合わなければ None。
+    #[cfg(test)]
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
+        Self::from_pixels(width, height, 4, rgba)
+    }
+
+    /// 1 画素 `channels` バイト（1: グレー、2: グレー + α、3: RGB、4: RGBA）の 8bit の画像
+    /// （行優先）から作る。デコードしたままの形式で作れるので、RGBA に変換しなくてよい。
+    /// サイズやチャンネル数が合わなければ None。
+    pub fn from_pixels(width: u32, height: u32, channels: usize, pixels: &[u8]) -> Option<Self> {
         let (w, h) = (width as usize, height as usize);
-        if w < 2 || h < 2 || rgba.len() != w * h * 4 {
+        if w < 2 || h < 2 || !(1..=4).contains(&channels) || pixels.len() != w * h * channels {
             return None;
         }
         let band = ((width as f32 * BAND_RATIO).round() as u32)
@@ -70,14 +78,25 @@ impl EdgeProfile {
         for y in 0..h {
             let bin = y * BINS / h;
             counts[bin] += 1;
-            let row = &rgba[y * w * 4..(y + 1) * w * 4];
+            let row = &pixels[y * w * channels..(y + 1) * w * channels];
             for (sum, &(x0, x1)) in sums.iter_mut().zip(&ranges) {
-                let total: u32 = row[x0 * 4..x1 * 4]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&[r, g, b, _]| luma(r, g, b))
-                    .sum();
+                let band = &row[x0 * channels..x1 * channels];
+                let total: u32 = match channels {
+                    3 => band
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|&[r, g, b]| luma(r, g, b))
+                        .sum(),
+                    4 => band
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&[r, g, b, _]| luma(r, g, b))
+                        .sum(),
+                    // グレー（+ α）は先頭のバイトがそのまま輝度
+                    _ => band.iter().step_by(channels).map(|&v| u32::from(v)).sum(),
+                };
                 sum[bin] += f64::from(total) / (x1 - x0) as f64;
             }
         }

@@ -124,6 +124,8 @@ fn worker(
     ctx: egui::Context,
     viewport: egui::ViewportId,
 ) {
+    // 読み込んだ圧縮データ。ページごとに確保し直さず使い回す（decode.rs の Scratch と同じ理由）。
+    let mut bytes = Vec::new();
     loop {
         let job = {
             let Ok(mut st) = shared.state.lock() else {
@@ -146,7 +148,9 @@ fn worker(
 
         let started = std::time::Instant::now();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let bytes = source.read(job.page).map_err(|e| format!("{e:#}"))?;
+            source
+                .read_into(job.page, &mut bytes)
+                .map_err(|e| format!("{e:#}"))?;
             decode_fit(&bytes, job.target).map_err(|e| format!("{e:#}"))
         }))
         .unwrap_or_else(|_| Err("デコード中に panic しました".to_owned()));
