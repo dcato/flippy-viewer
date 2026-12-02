@@ -1,0 +1,18 @@
+[package]
+name = "bench-corpus"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Cross-platform benchmark corpus generator and PDF-to-CBZ helper for flippy-viewer"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"

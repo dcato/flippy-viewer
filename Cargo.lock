@@ -544,6 +544,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench-corpus"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "image",
+ "zip",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,66 @@
+{
+  "downloads": [
+    {
+      "filename": "peppercarrot_episode01.cbz",
+      "url": "https://archive.org/download/peppercarrot-en/peppercarrot_episode01.cbz",
+      "license": "CC BY 4.0 (David Revoy)",
+      "format": "cbz"
+    },
+    {
+      "filename": "peppercarrot_episode06.cbz",
+      "url": "https://archive.org/download/peppercarrot-en/peppercarrot_episode06.cbz",
+      "license": "CC BY 4.0 (David Revoy)",
+      "format": "cbz"
+    },
+    {
+      "filename": "ExcitingComics010.cbz",
+      "url": "https://archive.org/download/ExcitingComics10/ExcitingComics010.cbr",
+      "license": "Public Domain (1941, Nedor / Internet Archive)",
+      "format": "cbz",
+      "note": "Upstream filename ends in .cbr but archive payload is ZIP."
+    },
+    {
+      "filename": "Black_Terror_024_42p.cbr",
+      "url": "https://archive.org/download/black-terror-024-42p_202607/Black_Terror_024_42p.cbr",
+      "license": "Public Domain (1948, Nedor / Internet Archive)",
+      "format": "cbr"
+    },
+    {
+      "filename": "blackjack_ni_yoroshiku_01.cbz",
+      "url": "https://densho810.com/free/dl/001bj.zip",
+      "license": "Secondary-use free (Shuho Sato / densho810.com)",
+      "format": "pdf-zip-to-cbz",
+      "note": "Losslessly extracts 209 embedded 1414x2000 JPEG pages from 001bj.pdf into a Stored CBZ."
+    }
+  ],
+  "synthetic": [
+    {
+      "filename": "bench_4k_jpeg_stored.cbz",
+      "resolution": "3840x5400",
+      "pages": 20,
+      "codec": "jpeg-q90",
+      "zip_compression": "stored"
+    },
+    {
+      "filename": "bench_4k_jpeg_deflate.cbz",
+      "resolution": "3840x5400",
+      "pages": 20,
+      "codec": "jpeg-q90",
+      "zip_compression": "deflate"
+    },
+    {
+      "filename": "bench_4k_png_stored.cbz",
+      "resolution": "3840x5400",
+      "pages": 8,
+      "codec": "png",
+      "zip_compression": "stored"
+    },
+    {
+      "filename": "bench_8k_jpeg_stored.cbz",
+      "resolution": "6000x8400",
+      "pages": 10,
+      "codec": "jpeg-q88",
+      "zip_compression": "stored"
+    }
+  ]
+}
