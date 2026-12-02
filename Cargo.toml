@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/macos-open-documents"]
+members = ["crates/macos-open-documents", "crates/bench-corpus"]
 
 [package]
 name = "flippy-viewer"
