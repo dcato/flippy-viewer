@@ -148,12 +148,22 @@ fn cmd_generate(samples_dir: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// Fixed ZIP entry options so generated CBZs have identical SHA-256 hashes
+/// regardless of OS (Windows vs macOS) or wall-clock time.
+fn deterministic_zip_options(compression: CompressionMethod) -> SimpleFileOptions {
+    SimpleFileOptions::default()
+        .compression_method(compression)
+        .last_modified_time(zip::DateTime::default())
+        .system(zip::System::Unix)
+        .unix_permissions(0o644)
+}
+
 fn generate_cbz(path: &Path, spec: &SyntheticSpec) -> Result<()> {
     let tmp_path = path.with_extension("cbz.tmp");
     let file = File::create(&tmp_path)
         .with_context(|| format!("failed to create {}", tmp_path.display()))?;
     let mut zip = ZipWriter::new(BufWriter::new(file));
-    let options = SimpleFileOptions::default().compression_method(spec.compression);
+    let options = deterministic_zip_options(spec.compression);
     let ext = match spec.format {
         ImgFormat::Jpeg(_) => "jpg",
         ImgFormat::Png => "png",
@@ -387,7 +397,7 @@ fn extract_pdf_jpegs(data: &[u8], cbz_path: &Path) -> Result<usize> {
     let out_file = File::create(&tmp_path)
         .with_context(|| format!("failed to create {}", tmp_path.display()))?;
     let mut zip = ZipWriter::new(BufWriter::new(out_file));
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let opts = deterministic_zip_options(CompressionMethod::Stored);
 
     let mut extracted = 0usize;
     for (p_idx, &page_id) in page_objs.iter().enumerate() {
