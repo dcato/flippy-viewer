@@ -20,7 +20,7 @@ const RAR_EXTS: &[&str] = &["rar", "cbr"];
 const RAR_CACHE_PAGES: usize = 8;
 
 /// 開けるファイルの拡張子（ファイルを開くダイアログの絞り込みに使う）。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn openable_extensions() -> impl Iterator<Item = &'static str> {
     [IMAGE_EXTS, ARCHIVE_EXTS, RAR_EXTS]
         .into_iter()

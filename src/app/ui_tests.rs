@@ -660,6 +660,8 @@ fn controls_can_be_dragged_by_their_background() {
 fn controls_follow_the_window_when_it_is_resized() {
     let (_dir, book) = temp_book(4, None, true);
     let mut h = launch(&book, TALL);
+    #[cfg(target_os = "windows")]
+    press(&mut h, Key::M);
     let panel_center = |h: &TestHarness| widget_rect(h, "1 / 4").center();
 
     // 動かしていなければ、下端の中央に付いてくる。
@@ -1091,4 +1093,97 @@ fn menu_commands_go_through_the_same_path_as_keys() {
     assert_eq!(settings(&h).zoom, Zoom::FitWidth);
     run(&mut h, ViewCommand::GoTo);
     assert!(viewer(&h).jump.is_some());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn m_toggles_the_windows_menu_bar() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+
+    assert!(settings(&h).show_menu);
+    assert!(h.query_by_label("File").is_some());
+    assert!(h.query_by_label("View").is_some());
+    assert!(h.query_by_label("Go").is_some());
+    assert!(h.query_by_label("Window").is_some());
+
+    press(&mut h, Key::M);
+    assert!(!settings(&h).show_menu);
+    assert!(h.query_by_label("File").is_none());
+    assert!(h.query_by_label("View").is_none());
+
+    press(&mut h, Key::M);
+    assert!(settings(&h).show_menu);
+    assert!(h.query_by_label("File").is_some());
+    assert!(h.query_by_label("View").is_some());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_menu_view_and_go_actions_work() {
+    let (_dir, book) = temp_book(8, None, true);
+    let mut h = launch(&book, TALL);
+    assert_eq!(shown(&h), "1");
+    assert!(settings(&h).rtl);
+
+    // View > Right to Left
+    h.get_by_label("View").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Right to Left").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert!(!settings(&h).rtl);
+    assert_eq!(toast(&h), Some(Mode::LeftToRight));
+
+    // View > Fit Width
+    h.get_by_label("View").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Fit Width").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(settings(&h).zoom, Zoom::FitWidth);
+
+    // View > Show Menu Bar hides the menu bar
+    h.get_by_label("View").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Show Menu Bar").click();
+    h.run_steps(2);
+    assert!(!settings(&h).show_menu);
+    assert!(h.query_by_label("View").is_none());
+
+    // Bring it back with M, then test Go > Next Page, Last Page, and Go to Page…
+    press(&mut h, Key::M);
+    assert!(settings(&h).show_menu);
+
+    h.get_by_label("Go").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Next Page").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), "2");
+
+    h.get_by_label("Go").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Last Page").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), "8");
+
+    h.get_by_label("Go").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Go to Page…").click();
+    h.run_steps(2);
+    assert!(viewer(&h).jump.is_some());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_ctrl_w_does_not_trigger_fit_width() {
+    let (_dir, book) = temp_book(4, None, true);
+    let mut h = launch(&book, TALL);
+    assert_eq!(settings(&h).zoom, Zoom::Fit);
+
+    h.key_press_modifiers(Modifiers::CTRL, Key::W);
+    settle(&mut h);
+    assert_eq!(settings(&h).zoom, Zoom::Fit);
 }
